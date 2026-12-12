@@ -274,7 +274,7 @@ bun run start          # plain run
 bun run typecheck      # tsc --noEmit
 bun run test           # unit + nostr + integration on bun:sqlite
 bun run test:wasm      # the same files on sqlite-wasm (the Android driver)
-android/build.sh [install]   # worker bundle → assets → debug APK
+android/build.sh [release] [install]   # worker bundle → assets → APK (release: APP_DESIGN.md §10)
 ```
 
 Tests open databases only through `test/helpers/db.ts` (`openTempDb` /

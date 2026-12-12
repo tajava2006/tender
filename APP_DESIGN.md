@@ -755,6 +755,32 @@ core change.
 - Distribution: signed APK sideload first, then zapstore (as cliprelay
   ships). Google Play would need a `specialUse` justification review
   (**Q-POLICY**), and is not a goal.
+- Release: push a tag `android/vX.Y.Z` on main. CI
+  (`.github/workflows/release-android.yml`) runs the typecheck and the
+  suite, builds `android/build.sh release` with `-PversionName` from the
+  tag (versionCode = `X*10000 + Y*100 + Z`, so it only goes up), and
+  leaves a draft release with `Bridge-X.Y.Z.apk`. Publishing the draft and
+  `zsp publish` (`zapstore.yaml`, signed through an Amber bunker) are by
+  hand.
+- The release key lives only in the repository's secrets
+  (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`); the owner keeps the only
+  other copy. Every update must carry the same signature, so losing it
+  means users reinstall. CI refuses to build without it. Locally,
+  `android/build.sh release` signs with the debug key — enough to check a
+  non-debuggable build, and it installs only over a debug build.
+- A debug build and a release build have different signatures, so one
+  doesn't install over the other. Moving a wallet across: the Backup tab's
+  download, uninstall, install, then restore it at `/setup` (§5.4).
+  Uninstalling deletes the app's storage, the wallet with it.
+- `android/build.sh` stops if the worker bundle carries a second copy of
+  `@noble/curves`, `@scure/base` or `@scure/btc-signer`. A node_modules
+  installed before the `overrides` kept old nested copies that the lockfile
+  no longer lists; `bun install` leaves them, and the bundler takes the
+  nearest. Found 2026-12-12 in the dev Mac's main checkout (the APKs built
+  there that day had both); the fix is `rm -rf node_modules && bun install`.
+- An emulator image is `userdebug`, and WebView opens its DevTools socket
+  for every app there, release builds included. Check that on a phone.
 
 ## 11. Plan
 

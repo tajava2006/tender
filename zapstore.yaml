@@ -1,0 +1,21 @@
+repository: https://github.com/tajava2006/arkade-nwc-bridge
+
+match: "Bridge-.*\\.apk$"
+
+name: Bridge
+summary: Self-custodial Ark wallet with Nostr Wallet Connect
+description: |
+  A Bitcoin wallet on Ark that runs on your phone and answers Nostr Wallet
+  Connect, so your Nostr apps can zap from it: Lightning both ways, atomic,
+  down to 1-sat zaps.
+  The exit proofs for every coin are kept on the device, so you can take your
+  money out on-chain without the server.
+  Proof-of-concept, not audited: use small amounts.
+
+tags:
+  - bitcoin
+  - lightning
+  - nostr
+  - wallet
+
+pubkey: 0aea075b010fb595d6814f5633008e870d77a2c43d4dda1544e8730e00995144
