@@ -175,7 +175,8 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
     const r = newReceiver()
     const err = await empty.init({ amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) }).catch((e) => e)
     expect(err.status).toBe(503)
-    expect(err.message).toContain('holds no vtxo')
+    // The public answer names no coins: the float's shape is the operator's (logged).
+    expect(err.message).toBe('cannot take this receive right now')
     expect(store.getByPaymentHash(r.hash)).toBeUndefined()
   })
 
