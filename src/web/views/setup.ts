@@ -50,7 +50,7 @@ export function setupView(args?: {
 
       ${args?.error ? html`<p style="color:#c00"><strong>${args.error}</strong></p>` : null}
 
-      <form action="/setup" method="post" class="setup-form">
+      <form action="/setup" method="post" class="setup-form" data-busy="Starting the wallet — a few seconds…">
         <div class="setup-server">
           <h2>Server</h2>
           ${args?.configPinned
@@ -108,7 +108,7 @@ export function setupView(args?: {
 
 function restoreForm(): RawHtml {
   return html`
-    <form action="/setup/import" method="post" enctype="multipart/form-data" class="setup-form">
+    <form action="/setup/import" method="post" enctype="multipart/form-data" class="setup-form" data-busy="Restoring — the wallet starts in a few seconds…">
       <label>
         Backup file
         <input type="file" name="backup" />

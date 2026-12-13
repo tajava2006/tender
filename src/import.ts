@@ -80,7 +80,7 @@ const ident = (name: string): string => `"${name.replace(/"/g, '""')}"`
  */
 export function copyImage(live: Db, image: Db): ImportSummary {
   const liveAccounts = live.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM accounts').get()?.n ?? 0
-  if (liveAccounts > 0) throw new ImportError('this bridge already has an account')
+  if (liveAccounts > 0) throw new ImportError('this wallet already has an account')
   const { npub } = imageAccount(image)
   const imageTables = new Set(userTables(image))
   let tables = 0

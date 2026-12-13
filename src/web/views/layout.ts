@@ -123,10 +123,38 @@ export function layout(args: {
   ${nav}
   <h1>${args.title}</h1>
   ${args.body}
+  ${raw(BUSY_SCRIPT)}
   ${args.current === 'setup' ? html`` : raw(LIVE_SCRIPT)}
 </body>
 </html>`
 }
+
+// A form marked data-busy is answered only once its work is done: setup and
+// restore wait for the wallet to start, ~10 s on a phone, and until then the
+// page showed nothing — a second tap then restored the same file again and was
+// refused ("already has an account"). Say so on the pressed button and swallow
+// further submits. The button is relabelled, not disabled: a disabled
+// submitter drops its name=value (the setup form's mode) from the form data.
+const BUSY_SCRIPT = `<script>
+(function () {
+  document.addEventListener('submit', function (e) {
+    var f = e.target
+    if (!f.hasAttribute || !f.hasAttribute('data-busy')) return
+    if (f.hasAttribute('data-sent')) { e.preventDefault(); return }
+    f.setAttribute('data-sent', '')
+    var b = e.submitter
+    if (b) { b.setAttribute('data-label', b.textContent); b.textContent = f.getAttribute('data-busy') }
+  })
+  // A page brought back from the back/forward cache is the one we left: re-arm it.
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return
+    document.querySelectorAll('form[data-sent]').forEach(function (f) {
+      f.removeAttribute('data-sent')
+      f.querySelectorAll('[data-label]').forEach(function (b) { b.textContent = b.getAttribute('data-label') })
+    })
+  })
+})()
+</script>`
 
 // Subscribes to the server's SSE stream and swaps in fresh fragments
 // when relay status changes. Server-rendered HTML is the source of truth
