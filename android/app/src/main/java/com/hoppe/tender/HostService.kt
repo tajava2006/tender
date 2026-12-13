@@ -1,4 +1,4 @@
-package com.hoppe.bridge
+package com.hoppe.tender
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -273,7 +273,7 @@ class HostService : Service() {
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Bridge")
+            .setContentTitle("Tender")
             .setContentText("Wallet engine running")
             .setContentIntent(open)
             .setOnlyAlertOnce(true)

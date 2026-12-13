@@ -1,4 +1,4 @@
-package com.hoppe.bridge
+package com.hoppe.tender
 
 import android.content.BroadcastReceiver
 import android.content.Context

@@ -481,7 +481,7 @@ export function exitDetailView(args: {
                     — ${args.quarantine.reason ?? 'the ASP dropped this vtxo without evidence'}.
                     The proofs below stay usable until expiry; exiting is the recourse if the
                     server is cheating. If YOU know why it's gone (e.g. spent from another
-                    wallet this bridge can't verify), you can drop the row instead:`}
+                    wallet Tender can't verify), you can drop the row instead:`}
             </p>
             <form
               method="post"

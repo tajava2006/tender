@@ -33,7 +33,7 @@ export function faqView(): RawHtml {
         unilateral exit chain that needs nobody's cooperation to broadcast — and this
         app makes the guarantee usable: while it runs, the <a href="/exit">Exit tab</a>
         keeps those proofs mirrored locally on its own, so the escape hatch works even
-        with the server dead. This isn't a chore you have to tend — leave the bridge
+        with the server dead. This isn't a chore you have to tend — leave Tender
         running and the <em>Exit readiness</em> tile on the dashboard just tells you the
         proofs are backed up. The one judgment call that is genuinely yours: if the
         server has truly vanished, exit <em>before</em> your VTXOs' expiry — past that
@@ -71,7 +71,7 @@ export function faqView(): RawHtml {
       <p>
         Until your next refresh — and today that can take a while. Servers ration early
         refreshes: the default server accepts one only once a coin is within
-        ${RENEW_WINDOW_LABEL} of its expiry (the same window this bridge's automatic
+        ${RENEW_WINDOW_LABEL} of its expiry (the same window Tender's automatic
         refresh uses) and answers "not yet" before that. A coin you receive keeps the
         expiry of the coin that paid you, so its unconfirmed stretch can last anywhere
         from hours to weeks.
@@ -96,7 +96,7 @@ export function faqView(): RawHtml {
         of previous owners described above and re-issues a brand-new VTXO bound to you
         and you alone, committed onchain. At the same time it resets the expiry clock
         and the exit cost (see below). The server pays the round's onchain fee; it costs
-        you nothing. You rarely trigger it by hand: while the bridge is running, the
+        you nothing. You rarely trigger it by hand: while Tender is running, the
         moment any VTXO comes within ${RENEW_WINDOW_LABEL} of expiry, <em>all</em> of
         them are refreshed together, then split into a few small everyday coins and one
         large one (the exit-cost question says why). The manual button and the details
@@ -277,17 +277,17 @@ export function faqView(): RawHtml {
       <p>
         First, what "another wallet" has to mean: the same key doesn't make two wallets
         compatible on its own — they also have to be on the <em>same Ark server</em>,
-        because a VTXO only exists on the server that issued it. Which server this bridge
+        because a VTXO only exists on the server that issued it. Which server Tender
         talks to is the choice you made at fresh start: pick Official Arkade and you
-        share a wallet with <code>arkade.money</code>; pick this bridge's operator (the
-        default) and you share one with
-        <code>https://wallet.hoppe-relay.it.com/</code>. With that settled — same key,
+        share a wallet with <code>arkade.money</code>; pick Tender's operator (the
+        default) and you share one with any wallet on
+        <code>https://ark.hoppe-relay.it.com</code>. With that settled — same key,
         same server — anything you receive in the other wallet, <em>including the change
         left over from its own sends</em>, shows up here and gets its exit proofs
         mirrored just the same.
       </p>
       <p>
-        Yes. The bridge continuously mirrors every VTXO's pre-signed exit proofs
+        Yes. Tender continuously mirrors every VTXO's pre-signed exit proofs
         while the server is reachable, and it never takes the server's word for a
         deletion. A VTXO that disappears from the server's list is removed from the
         local vault only with evidence: a spend actually signed by <em>your</em> key
@@ -306,7 +306,7 @@ export function faqView(): RawHtml {
         address, the exit fuel) and the Nostr identity (NWC connections, the noffer).
         The <a href="/backup#keys">Backup tab</a> shows it when you confirm, and on a
         desktop <code>bun run show-nsec</code> prints it. As long as the Ark server is
-        cooperative you don't need to separately back up the exit proofs — the bridge
+        cooperative you don't need to separately back up the exit proofs — Tender
         re-mirrors them from the server on any fresh start, out of that one secret.
       </p>
       <p>
@@ -321,24 +321,24 @@ export function faqView(): RawHtml {
         WIF + descriptor. It isn't a second thing to back up — it's the same secret in
         different clothing, there for one specific job: importing into any onchain
         descriptor wallet to directly reclaim the <strong>exit-fuel</strong> coins (the
-        onchain sats that pay for CPFP/sweep during an exit) without this bridge. If you
+        onchain sats that pay for CPFP/sweep during an exit) without Tender. If you
         do that, note the imported wallet won't see those UTXOs until <em>you</em> run a
         rescan yourself.
       </p>
 
       <h2>What if the Ark server goes down — or disappears for good?</h2>
       <p>
-        The bridge still boots (degraded mode) from its local vault and public
+        Tender still boots (degraded mode) from its local vault and public
         esplora alone, and the <a href="/exit">Exit tab</a> works fully: unroll the
         pre-signed chains, wait out the timelock, sweep to an address you control.
         The clock that matters is each VTXO's expiry — exit before it. That is why
         <em>Exit readiness</em> lives on the dashboard rather than buried in a menu.
       </p>
 
-      <h2>Do I need to keep the bridge running?</h2>
+      <h2>Do I need to keep Tender running?</h2>
       <p>
         It comes down to how much you trust the server. Keep it running if you think the
-        server might try to cheat you — a live bridge keeps proofs mirrored and runs
+        server might try to cheat you — a running Tender keeps proofs mirrored and runs
         refreshes automatically, so nothing quietly expires out from under you. Keep it
         running too if you use NWC, since those connections need it reachable.
       </p>
@@ -348,7 +348,7 @@ export function faqView(): RawHtml {
         into a clean VTXO — your money doesn't vanish the instant the clock ticks over.
         The catch is that this is a courtesy, not a cryptographic guarantee: once expiry
         passes, the trustless unilateral-exit proofs are dead paper and recovery is up
-        to the server's goodwill. So the safe habit is to turn the bridge on once as
+        to the server's goodwill. So the safe habit is to turn Tender on once as
         each expiry window approaches — while it runs it refreshes you trustlessly,
         before the clock ever runs out. Expiry windows are measured in weeks (each
         VTXO's countdown is on the <a href="/send">Send tab</a>).

@@ -46,7 +46,7 @@ export function setupView(args?: {
         treat it as a wallet for small, everyday spending amounts only.
       </div>
 
-      <p>This bridge needs the Ark server it will talk to, that server's Lightning swap server, and an Ark identity (nsec). All are set once, here. The <strong>server choice is then locked to this wallet</strong> — changing it means draining the funds and starting over from a fresh database (there is no multi-server wallet). The nsec is stored in this bridge's SQLite database. No page shows it again after this flow; the one way it leaves is inside the database copy the Backup tab downloads.</p>
+      <p>Tender needs the Ark server it will talk to, that server's Lightning swap server, and an Ark identity (nsec). All are set once, here. The <strong>server choice is then locked to this wallet</strong> — changing it means draining the funds and starting over from a fresh database (there is no multi-server wallet). The nsec is stored in this wallet's SQLite database. No page shows it again after this flow; the one way it leaves is inside the database copy the Backup tab downloads.</p>
 
       ${args?.error ? html`<p style="color:#c00"><strong>${args.error}</strong></p>` : null}
 
@@ -57,7 +57,7 @@ export function setupView(args?: {
             ? html`<p class="note bad"><code>data/config.json</code> pins the Ark server — and with it Lightning (its <code>lightning</code> block; none = Ark-only) — so it overrides this choice at runtime. What you pick here is only recorded.</p>`
             : null}
 
-          <label class="opt"><input type="radio" name="server_choice" value="hoppe" ${checked('hoppe')} /> This bridge's operator — recommended</label>
+          <label class="opt"><input type="radio" name="server_choice" value="hoppe" ${checked('hoppe')} /> Tender's operator — recommended</label>
           <p class="note muted">${ARK_SERVER_URL}<br />${ARKSWAPD_URL}<br />Lightning runs on the operator's own atomic swap server, so <strong>any amount, down to a 1-sat zap</strong>, works in both directions, with no third party in the refund path.</p>
           <p class="note muted">A one-person server, so liquidity is finite: <strong>sending out of Ark</strong> — a cooperative offboard to the chain, or a Lightning payment — is capped at what the operator has stocked. That does <strong>not</strong> make it custodial. In Ark your ownership is the <strong>unilateral-exit</strong> right, not the operator's cooperation: whatever the server's liquidity, you can move <strong>every sat you put here</strong> onto the chain yourself, without the operator — only <em>cooperative</em> exit is liquidity-bound. Funds coming <strong>in</strong> have no cap.</p>
 
@@ -97,7 +97,7 @@ export function setupView(args?: {
       ${args?.canImport
         ? html`
             <h2 id="import">Or restore a backup</h2>
-            <p class="muted">A file from the <strong>Backup</strong> tab — of this app or of a desktop bridge — brings the whole wallet back: the key, the server it runs on, the connections, swaps in progress, history and the exit vault. The server choice above doesn't apply; the backup's own goes with it.</p>
+            <p class="muted">A file from the <strong>Backup</strong> tab — of this app or of Tender on a desktop — brings the whole wallet back: the key, the server it runs on, the connections, swaps in progress, history and the exit vault. The server choice above doesn't apply; the backup's own goes with it.</p>
             ${args.importError ? html`<p style="color:#c00"><strong>${args.importError}</strong></p>` : null}
             ${restoreForm()}
           `
@@ -115,9 +115,9 @@ function restoreForm(): RawHtml {
       </label>
       <label style="font-weight:normal">
         <input type="checkbox" name="one_instance" />
-        The bridge this backup came from is stopped and won't run again.
+        The wallet this backup came from is stopped and won't run again.
       </label>
-      <p class="muted">Two bridges on one key both answer NWC requests and both refresh the same coins, racing each other. Moving a wallet is: back up, restore here, then stop the old one for good.</p>
+      <p class="muted">Two copies of Tender on one key both answer NWC requests and both refresh the same coins, racing each other. Moving a wallet is: back up, restore here, then stop the old one for good.</p>
       <div class="setup-actions">
         <button type="submit">Restore</button>
       </div>
@@ -135,7 +135,7 @@ function storageLostView(npub: string, importError: string | undefined): RawHtml
     body: html`
       <h2>The wallet's storage is gone</h2>
       <p>This app held the wallet <code style="word-break:break-all">${npub}</code>, but its database is now empty. Android can remove an app's web storage when the phone runs low on space.</p>
-      <p><strong>The funds are not gone.</strong> They belong to the key, not to this phone. Restore the latest file from the Backup tab, or run the key in any other bridge.</p>
+      <p><strong>The funds are not gone.</strong> They belong to the key, not to this phone. Restore the latest file from the Backup tab, or run the key in Tender on another device.</p>
       <p class="muted">A backup holds what existed when it was taken. Swaps still in progress after that can't be finished from it, and connections made since then need pairing again.</p>
       ${importError ? html`<p style="color:#c00"><strong>${importError}</strong></p>` : null}
       ${restoreForm()}
@@ -149,11 +149,11 @@ export function setupGeneratedView(args: { nsec: string }): RawHtml {
     title: 'Account created',
     current: 'setup',
     body: html`
-      <p>A fresh Ark identity was created and saved in this bridge. Keep a copy somewhere else: if this device and the key are both lost, so are the funds at its Ark address.</p>
+      <p>A fresh Ark identity was created and saved in this wallet. Keep a copy somewhere else: if this device and the key are both lost, so are the funds at its Ark address.</p>
 
       <h2>Your nsec</h2>
       <pre>${args.nsec}</pre>
-      <p class="muted">No need to copy it this second. The <strong>Backup</strong> tab shows it again whenever you ask (behind a confirmation), and downloads the whole wallet as a file. On a desktop, <code>bun run show-nsec</code> in the bridge directory prints it too.</p>
+      <p class="muted">No need to copy it this second. The <strong>Backup</strong> tab shows it again whenever you ask (behind a confirmation), and downloads the whole wallet as a file. On a desktop, <code>bun run show-nsec</code> in the Tender directory prints it too.</p>
       <p class="muted">This key is also a full nostr identity. A good backup home is a nostr signer on your phone — <a href="https://github.com/greenart7c3/Amber">Amber</a> (Android) or Clave (iOS) — which stores it encrypted and lets you use the same identity across nostr apps later.</p>
 
       <p><a href="/">Continue to dashboard →</a></p>
@@ -183,7 +183,7 @@ export function setupRedirectNotice(): RawHtml {
     title: 'Setup required',
     current: 'setup',
     body: html`
-      <p>No account is configured. <a href="/setup">Set up the bridge →</a></p>
+      <p>No account is configured. <a href="/setup">Set up Tender →</a></p>
     `,
   })
 }

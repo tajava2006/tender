@@ -1,5 +1,5 @@
 {
-  "name": "arkade-nwc-bridge",
+  "name": "tender",
   "module": "src/index.ts",
   "type": "module",
   "private": true,

@@ -6,7 +6,7 @@ const ROWS: { key: InfraKey; label: string; whenDown: string }[] = [
   {
     key: 'ark',
     label: 'Ark server',
-    whenDown: 'Sending, receiving, Lightning and refresh are stopped. The balance is the last one the bridge knew.',
+    whenDown: 'Sending, receiving, Lightning and refresh are stopped. The balance is the last one Tender knew.',
   },
   {
     key: 'lightning',
@@ -56,10 +56,10 @@ export function infraExplainer(): RawHtml {
     <summary class="muted">What stops when one is down</summary>
     <p><strong>Ark server</strong> — runs your Ark coins. Every send, receive and refresh goes
       through it; so does Lightning (each swap settles on Ark) and sending on-chain (the server pays
-      it out). While it's down none of that works. The balance shows what the bridge last knew, and
+      it out). While it's down none of that works. The balance shows what Tender last knew, and
       the exit proofs it already copied stay on this device. Coins expire — the Exit tab shows each
       one's date. If the server stays down as that date nears, take them out on-chain yourself from
-      the Exit tab: that needs no server. A bridge that starts while the server is unreachable opens
+      the Exit tab: that needs no server. If Tender starts while the server is unreachable, it opens
       in exit mode and keeps retrying every minute.</p>
     <p><strong>Lightning (arkswapd)</strong> — swaps between Lightning and Ark. While it's down,
       paying and receiving over Lightning fail (NWC payments and invoices, the noffer, zaps). Ark,

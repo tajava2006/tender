@@ -1,7 +1,7 @@
 name: Release Android
 
 # Push a tag android/vX.Y.Z on main → a draft GitHub release with
-# Bridge-X.Y.Z.apk, signed with the release key from the repository secrets.
+# Tender-X.Y.Z.apk, signed with the release key from the repository secrets.
 # Publishing the draft and `zsp publish` (zapstore) stay manual.
 
 on:
@@ -65,10 +65,10 @@ jobs:
         run: android/build.sh release
 
       - name: Name the APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk "Bridge-${{ steps.version.outputs.version }}.apk"
+        run: cp android/app/build/outputs/apk/release/app-release.apk "Tender-${{ steps.version.outputs.version }}.apk"
 
       - uses: softprops/action-gh-release@v2
         with:
           name: "Android v${{ steps.version.outputs.version }}"
           draft: true
-          files: Bridge-${{ steps.version.outputs.version }}.apk
+          files: Tender-${{ steps.version.outputs.version }}.apk

@@ -242,7 +242,7 @@ export function sendView(args: {
         server pays the round's onchain fee.
       </p>
       <p class="muted">
-        You rarely need this button: while the bridge is running, the moment any VTXO
+        You rarely need this button: while Tender is running, the moment any VTXO
         comes within <strong>${RENEW_WINDOW_LABEL}</strong> of expiry this same
         consolidate-all refresh runs automatically — everything folds into one fresh
         VTXO, not just the expiring one. And because every round costs the server an

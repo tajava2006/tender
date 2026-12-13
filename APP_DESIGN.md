@@ -739,10 +739,10 @@ core change.
   (`HostService`, `LoopbackServer`, `MainActivity`, `BootReceiver`,
   `HostLog`).
 - Development: a debug build reads `files/config.json` if one was put
-  there (`adb shell run-as com.hoppe.bridge sh -c 'cat > files/config.json'`),
+  there (`adb shell run-as com.hoppe.tender sh -c 'cat > files/config.json'`),
   the counterpart of the desktop's `data/config.json`. Its WebViews are
   open to Chrome DevTools (`adb forward … localabstract:webview_devtools_remote_<pid>`).
-  A release build has neither. The log is `files/bridge.log`, rotated at
+  A release build has neither. The log is `files/tender.log`, rotated at
   4 MB.
 - The regtest check of P2 ran against `test-script/regtest-swap.sh` through
   `adb reverse` on 7070 (arkd), 3000 (esplora) and 7777 (relay).
@@ -759,7 +759,7 @@ core change.
   (`.github/workflows/release-android.yml`) runs the typecheck and the
   suite, builds `android/build.sh release` with `-PversionName` from the
   tag (versionCode = `X*10000 + Y*100 + Z`, so it only goes up), and
-  leaves a draft release with `Bridge-X.Y.Z.apk`. Publishing the draft and
+  leaves a draft release with `Tender-X.Y.Z.apk`. Publishing the draft and
   `zsp publish` (`zapstore.yaml`, signed through an Amber bunker) are by
   hand.
 - The release key lives only in the repository's secrets

@@ -116,7 +116,7 @@ export function layout(args: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${args.title} · arkade-nwc-bridge</title>
+  <title>${args.title} · Tender</title>
   <style>${raw(STYLES)}</style>
 </head>
 <body>

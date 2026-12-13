@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "arkade-nwc-bridge",
+      "name": "tender",
       "dependencies": {
         "@arkade-os/sdk": "0.5.11",
         "@grpc/grpc-js": "^1.14.7",

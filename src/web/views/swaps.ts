@@ -46,7 +46,7 @@ function refundReadyAt(s: AtomicSwapRow): number {
  */
 function refundTCell(s: AtomicSwapRow, nowSec: number): RawHtml {
   if (s.direction !== 'send' || s.refundLocktime <= 0) {
-    return html`<span class="muted" title="receive 환불은 arkswapd 관리 — bridge측 T 없음">— (arkswapd)</span>`
+    return html`<span class="muted" title="receive 환불은 arkswapd 관리 — Tender측 T 없음">— (arkswapd)</span>`
   }
   if (isTerminal(s.direction, s.state)) {
     return html`<span class="muted" title="종결된 스왑 — 환불 시계 해당 없음">—</span>`
@@ -135,7 +135,7 @@ export function swapsView(args: {
     <h2>Atomic swaps <span class="muted">(arkswapd, custom, beta)</span></h2>
     <p class="muted">
       Every Lightning payment, both ways and any amount, is an atomic swap with the operator's
-      arkswapd — a custom, beta protocol built for this bridge. From dust up it rides a VHTLC (either
+      arkswapd — a custom, beta protocol built for Tender. From dust up it rides a VHTLC (either
       side can enforce its part on chain); below dust, a shared 4-leaf vtxo. In-flight <em>send</em>
       funding is mirrored into the exit vault (visible on the Exit tab) until the swap resolves; if
       arkswapd never pays, the full funding is reclaimable here once T passes.

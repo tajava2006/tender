@@ -11,7 +11,7 @@ import { PingableWebSocket } from './nostr/ping_ws'
 async function main(): Promise<void> {
   const cfg = loadConfig()
 
-  console.log('arkade-nwc-bridge starting')
+  console.log('tender starting')
   console.log(`  network        ${cfg.network}`)
   console.log(`  http           http://${cfg.httpBind}:${cfg.httpPort}`)
   console.log(`  sqlite         ${cfg.dbPath}`)

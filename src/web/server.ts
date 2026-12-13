@@ -537,19 +537,19 @@ export function createWebApp(deps: WebServerDeps): WebApp {
               setupView({ importError, configPinned: override.arkServerUrl != null, canImport, lostAccount }),
               { status },
             )
-          if (!openImage || !startAccount) return fail('This bridge cannot import a backup.', 501)
+          if (!openImage || !startAccount) return fail('This build cannot import a backup.', 501)
 
           const form = await req.formData()
           const file = form.get('backup')
           if (!(file instanceof Blob) || file.size === 0) return fail('Choose the backup file first.')
           if (form.get('one_instance') !== 'on') {
-            return fail('Confirm that the bridge this backup came from is stopped for good.')
+            return fail('Confirm that the wallet this backup came from is stopped for good.')
           }
           if (file.size > MAX_IMPORT_BYTES) {
-            return fail(`That file is ${Math.round(file.size / 1e6)} MB — larger than any bridge backup (limit ${MAX_IMPORT_BYTES / 1e6} MB).`)
+            return fail(`That file is ${Math.round(file.size / 1e6)} MB — larger than any Tender backup (limit ${MAX_IMPORT_BYTES / 1e6} MB).`)
           }
           const bytes = new Uint8Array(await file.arrayBuffer())
-          if (!looksLikeSqlite(bytes)) return fail('That file is not a bridge backup (not a SQLite database).')
+          if (!looksLikeSqlite(bytes)) return fail('That file is not a Tender backup (not a SQLite database).')
 
           let image: Db
           try {
@@ -1229,7 +1229,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           return new Response(asRollbackJournal(db.serialize()), {
             headers: {
               'content-type': 'application/vnd.sqlite3',
-              'content-disposition': `attachment; filename="bridge-${npub.slice(0, 12)}-${stamp}.sqlite"`,
+              'content-disposition': `attachment; filename="tender-${npub.slice(0, 12)}-${stamp}.sqlite"`,
               'cache-control': 'no-store',
             },
           })

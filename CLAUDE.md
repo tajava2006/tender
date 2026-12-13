@@ -1,8 +1,11 @@
 # CLAUDE.md
 
-You are working on **arkade-nwc-bridge**, a single-process Bun
-service that exposes an Ark-Protocol-backed Lightning wallet over
-[NIP-47 (Nostr Wallet Connect)](https://github.com/nostr-protocol/nips/blob/master/47.md).
+You are working on **Tender** (repo `tender`; `arkade-nwc-bridge` until
+2026-12-13, and the code and docs still call the app "the bridge"): an
+Ark-Protocol-backed Lightning wallet over
+[NIP-47 (Nostr Wallet Connect)](https://github.com/nostr-protocol/nips/blob/master/47.md),
+one core that runs as a single Bun process on a desktop or inside the
+Android app (APP_DESIGN.md, package `com.hoppe.tender`).
 Read [`DESIGN.md`](DESIGN.md) for the *why* (architecture decisions,
 schema rationale, footguns); this file is just the orientation.
 

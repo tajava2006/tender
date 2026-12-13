@@ -12,11 +12,11 @@ val appVersionCode = appVersionName.split(".").map { it.toInt() }.let { (major, 
 }
 
 android {
-    namespace = "com.hoppe.bridge"
+    namespace = "com.hoppe.tender"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.hoppe.bridge"
+        applicationId = "com.hoppe.tender"
         minSdk = 26
         targetSdk = 36
         versionCode = appVersionCode

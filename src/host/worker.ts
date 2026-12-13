@@ -191,7 +191,7 @@ function handle(req: Request): Response | Promise<Response> {
 function page(status: number, body: RawHtml, head: RawHtml = html``): Response {
   return new Response(
     html`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${head}
-      <title>Bridge</title><body style="font-family:system-ui,sans-serif;margin:1.5em">${body}</body>`.value,
+      <title>Tender</title><body style="font-family:system-ui,sans-serif;margin:1.5em">${body}</body>`.value,
     { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } },
   )
 }
