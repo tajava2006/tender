@@ -781,6 +781,12 @@ core change.
   there that day had both); the fix is `rm -rf node_modules && bun install`.
 - An emulator image is `userdebug`, and WebView opens its DevTools socket
   for every app there, release builds included. Check that on a phone.
+- The icon is drawn once, in `android/icon/icon.svg`: an adaptive icon
+  (`res/mipmap-anydpi-v26/ic_launcher.xml`) whose foreground,
+  themed-icon monochrome and the notification's `ic_stat_tender` carry the
+  same path data by hand, and `icon-512.png` (zapstore's `icon:`) is
+  rendered from the SVG. No PNGs in the APK: minSdk 26 always takes the
+  adaptive icon.
 
 ## 11. Plan
 

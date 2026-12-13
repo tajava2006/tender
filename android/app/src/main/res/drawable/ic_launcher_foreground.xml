@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A coin with a small sailboat cut out of it: legal tender, and the boat that
+     ferries you to the ship. Drawn source: android/icon/icon.svg — keep the
+     path data in step with it and with ic_launcher_monochrome / ic_stat_tender. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#F7931A"
+        android:fillType="evenOdd"
+        android:pathData="M30,54a24,24 0 1,0 48,0a24,24 0 1,0 -48,0ZM53.1,39H54.9V58H53.1ZM56,40L56,56L66,56ZM52,44L52,56L44.5,56ZM40,58.5H68L64,64.5H44Z" />
+    <path
+        android:strokeColor="#C46A07"
+        android:strokeWidth="1.5"
+        android:pathData="M33.5,54a20.5,20.5 0 1,0 41,0a20.5,20.5 0 1,0 -41,0Z" />
+</vector>

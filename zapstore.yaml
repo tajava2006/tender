@@ -3,6 +3,7 @@ repository: https://github.com/tajava2006/tender
 match: "Tender-.*\\.apk$"
 
 name: Tender
+icon: ./android/icon/icon-512.png
 summary: Self-custodial Ark wallet with Nostr Wallet Connect
 description: |
   A Bitcoin wallet on Ark that runs on your phone and answers Nostr Wallet
