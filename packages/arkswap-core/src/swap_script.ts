@@ -1,8 +1,9 @@
-import { VHTLC, type TapLeafScript } from '@arkade-os/sdk'
+import type { TapLeafScript } from '@arkade-os/sdk'
 import { AtomicVtxoScript } from './script'
+import { VhtlcScript } from './vhtlc_script'
 
-// One swap, two possible scripts (arkswap-core PROTOCOL.md): dust+ rides the SDK's
-// VHTLC, sub-dust the 4-leaf AtomicVtxoScript. The swap flow only ever asks for
+// One swap, two possible scripts (arkswap-core PROTOCOL.md): dust+ rides the
+// VHTLC (vhtlc_script.ts), sub-dust the 4-leaf AtomicVtxoScript. The swap flow only ever asks for
 // a leaf by its ROLE, and the roles line up one to one:
 //
 //   role    who signs                    4-leaf    VHTLC
@@ -12,7 +13,7 @@ import { AtomicVtxoScript } from './script'
 //   uexit   funder alone, CSV            uexit     unilateralRefundWithoutReceiver
 //   uclaim  claimer + preimage, CSV      —         unilateralClaim  (the leaf F32 was missing)
 
-export type SwapScript = AtomicVtxoScript | VHTLC.Script
+export type SwapScript = AtomicVtxoScript | VhtlcScript
 
 export interface RoleLeaves {
   claim: TapLeafScript
@@ -23,7 +24,7 @@ export interface RoleLeaves {
   uclaim?: TapLeafScript
 }
 
-export const isVhtlcScript = (s: SwapScript): s is VHTLC.Script => !(s instanceof AtomicVtxoScript)
+export const isVhtlcScript = (s: SwapScript): s is VhtlcScript => s instanceof VhtlcScript
 
 export function roleLeaves(s: SwapScript): RoleLeaves {
   if (s instanceof AtomicVtxoScript) return { claim: s.claim(), cancel: s.cancel(), refund: s.refund(), uexit: s.uexit() }

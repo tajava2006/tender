@@ -119,7 +119,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd send endpoints on reg
    * needs no presig.
    */
   const prepare = async (invoice: string, minCoin = 0) => {
-    const init = await post('init', { invoice, userPubkey: hex.encode(await funder.xOnlyPublicKey()) })
+    const init = await post('init', { scriptVersion: 2, invoice, userPubkey: hex.encode(await funder.xOnlyPublicKey()) })
     expect(init.status).toBe(200)
     const i = init.body
     const info = await funder.getInfo()
@@ -129,6 +129,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd send endpoints on reg
     const decodedHash = decoded.paymentHash
     if (i.script === 'vhtlc') {
       const vscript = buildVhtlc({
+        version: 2,
         sender: await funder.xOnlyPublicKey(),
         receiver: hex.decode(i.boltzPubkey),
         server,
@@ -150,6 +151,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd send endpoints on reg
     }
     const d = BigInt(i.exitDelay)
     const script = new AtomicVtxoScript({
+      version: 2,
       funder: await funder.xOnlyPublicKey(),
       claimer: hex.decode(i.boltzPubkey),
       server,
@@ -194,24 +196,25 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd send endpoints on reg
   test('init: shape, idempotent for an unfunded invoice (F17), any amount (D11), refuses garbage', async () => {
     const inv = peer('addinvoice', '--amt', '21')
     const user = hex.encode(await funder.xOnlyPublicKey())
-    const a = await post('init', { invoice: inv.payment_request, userPubkey: user })
+    const a = await post('init', { scriptVersion: 2, invoice: inv.payment_request, userPubkey: user })
     expect(a.status).toBe(200)
-    expect(Object.keys(a.body).sort()).toEqual(['boltzPubkey', 'boltzScriptDelay', 'dust', 'exitDelay', 'feeSats', 'refundLocktime', 'script', 'swapId', 'vtxoMin'])
+    expect(Object.keys(a.body).sort()).toEqual(['boltzPubkey', 'boltzScriptDelay', 'dust', 'exitDelay', 'feeSats', 'refundLocktime', 'script', 'scriptVersion', 'swapId', 'vtxoMin'])
+    expect(a.body.scriptVersion).toBe(2)
     expect(a.body.script).toBe('atomic4') // 21 + 1 < dust
     expect(a.body.feeSats).toBe(1)
     expect(a.body.boltzScriptDelay).toBe(a.body.exitDelay)
     expect(a.body.refundLocktime - Date.now() / 1000).toBeLessThanOrEqual(knobs.sendWindowSecs)
-    const again = await post('init', { invoice: inv.payment_request, userPubkey: user })
+    const again = await post('init', { scriptVersion: 2, invoice: inv.payment_request, userPubkey: user })
     expect(again.body.swapId).toBe(a.body.swapId)
 
-    const big = await post('init', { invoice: peer('addinvoice', '--amt', '1000').payment_request, userPubkey: user })
+    const big = await post('init', { scriptVersion: 2, invoice: peer('addinvoice', '--amt', '1000').payment_request, userPubkey: user })
     expect(big.status).toBe(200)
     expect(big.body.feeSats).toBe(5) // ceil(1,000 × 0.5%)
     // 1,005 ≥ dust → the VHTLC, with the receiver's claim maturing first (C1)
     expect(big.body.script).toBe('vhtlc')
     expect(big.body.vhtlc.refundNoReceiverDelaySecs).toBeGreaterThan(big.body.vhtlc.claimDelaySecs)
-    expect((await post('init', { invoice: 'lnbcrt1garbage', userPubkey: user })).status).toBe(400)
-    expect((await post('init', { invoice: inv.payment_request })).body.error).toBe('undefined parameter: userPubkey')
+    expect((await post('init', { scriptVersion: 2, invoice: 'lnbcrt1garbage', userPubkey: user })).status).toBe(400)
+    expect((await post('init', { scriptVersion: 2, invoice: inv.payment_request })).body.error).toBe('undefined parameter: userPubkey')
     expect((await fetch(`${base}/v1/swap/send/status?swapId=nope`)).status).toBe(400)
   }, 60_000)
 

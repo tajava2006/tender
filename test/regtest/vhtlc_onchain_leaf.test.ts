@@ -64,6 +64,7 @@ describe.skipIf(!RUN)('VHTLC on-chain leaves on regtest', () => {
 
   beforeAll(async () => {
     script = buildVhtlc({
+      version: 2,
       sender: await sender.xOnlyPublicKey(),
       receiver: await receiver.xOnlyPublicKey(),
       server: await server.xOnlyPublicKey(),

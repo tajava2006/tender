@@ -19,9 +19,10 @@ const H = new Uint8Array(32).fill(0xab)
 const T = 1893456000n
 const D = 512n
 
-// Regression fixtures — these exact leaf bytes were ACCEPTED by arkd in spikes
-// #01 (claim/refund/cancel) and #02 (uexit sweep). Any drift here means the
-// production encoding diverged from what arkd validated; treat as a red flag.
+// Regression fixtures — these exact leaf bytes (script version 1) were ACCEPTED
+// by arkd in spikes #01 (claim/refund/cancel) and #02 (uexit sweep). Any drift
+// here means the production encoding diverged from what arkd validated; treat
+// as a red flag. Swaps made before version 2 are rebuilt with these bytes.
 const CLAIM =
   'a9145786aabcae0e6cd2dfaeca2767dc8996c98f43f487692079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad20c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ad20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9ac'
 const REFUND =
@@ -38,6 +39,7 @@ function build(overrides: Partial<ConstructorParameters<typeof AtomicVtxoScript>
     paymentHash: H,
     refundLocktime: T,
     exitDelay: D,
+    version: 1,
     ...overrides,
   })
 }
@@ -55,7 +57,7 @@ describe('AtomicVtxoScript encoding (arkd-accepted regression fixtures)', () => 
   test('claim leaf decodes as ConditionMultisig[F,C,server] with the hashlock', () => {
     const dec = ConditionMultisigTapscript.decode(hex.decode(s.claimLeafHex))
     expect(dec.params.pubkeys.map(hex.encode)).toEqual([F, C, S].map(hex.encode))
-    expect(hex.encode(dec.params.conditionScript)).toBe(hex.encode(hashlockConditionScript(H)))
+    expect(hex.encode(dec.params.conditionScript)).toBe(hex.encode(hashlockConditionScript(H, 1)))
   })
 
   test('refund leaf decodes as CLTV(T)[F,server]', () => {
@@ -103,8 +105,24 @@ describe('AtomicVtxoScript timelock units + validation', () => {
   })
 
   test('hashlock condition commits ripemd160(H) with HASH160 … EQUAL framing', () => {
-    const cond = hashlockConditionScript(H)
+    const cond = hashlockConditionScript(H, 1)
     expect(hex.encode(cond)).toBe(`a914${hex.encode(ripemd160(H))}87`)
+  })
+
+  test('version 2 hashlock checks the preimage is 32 bytes first (SIZE 32 EQUALVERIFY)', () => {
+    expect(hex.encode(hashlockConditionScript(H, 2))).toBe(`82012088a914${hex.encode(ripemd160(H))}87`)
+    expect(() => hashlockConditionScript(H, 3 as never)).toThrow(/unknown script version/)
+  })
+})
+
+describe('AtomicVtxoScript version 2', () => {
+  test('only the claim leaf changes: its condition gains the size check', () => {
+    const s = build({ version: 2 })
+    expect(s.claimLeafHex).toBe(`82012088${CLAIM}`)
+    expect(s.refundLeafHex).toBe(REFUND)
+    expect(s.cancelLeafHex).toBe(CANCEL)
+    expect(s.uexitLeafHex).toBe(UEXIT)
+    expect(hex.encode(s.pkScript)).not.toBe(hex.encode(build().pkScript))
   })
 })
 

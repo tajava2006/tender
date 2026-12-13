@@ -20,6 +20,7 @@ afterEach(() => db.close())
 
 function receive(id: string, state: 'invoice_issued' | 'funded' | 'claimed'): void {
   repo.create({
+    scriptVersion: 2,
     id,
     direction: SwapDirection.Receive,
     paymentHash: id.padEnd(64, '0'),

@@ -96,6 +96,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
     const d = BigInt(st.exitDelay)
     const bd = BigInt(st.boltzScriptDelay)
     const script = new AtomicVtxoScript({
+      version: 2,
       funder: hex.decode(st.boltzPubkey),
       claimer: userXOnly,
       server,
@@ -143,19 +144,20 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
     const r = newReceiver()
     const user = hex.encode(await r.user.xOnlyPublicKey())
     const descriptionHash = sha256('cd'.repeat(16))
-    const a = await post('init', { amount: 21, paymentHash: r.hash, userPubkey: user, descriptionHash })
+    const a = await post('init', { scriptVersion: 2, amount: 21, paymentHash: r.hash, userPubkey: user, descriptionHash })
     expect(a.status).toBe(200)
-    expect(Object.keys(a.body).sort()).toEqual(['invoice', 'script', 'swapId'])
+    expect(Object.keys(a.body).sort()).toEqual(['invoice', 'script', 'scriptVersion', 'swapId'])
+    expect(a.body.scriptVersion).toBe(2)
     expect(a.body.script).toBe('atomic4') // 21 < dust
     const decoded = await lnd.decodeInvoice(a.body.invoice)
     expect(decoded).toMatchObject({ valueSat: 21, paymentHash: r.hash, descriptionHash, expirySecs: knobs.receiveWindowSecs })
     expect(decoded.cltvExpiry).toBe(receiveFinalCltv(knobs))
     expect(decoded.cltvExpiry).toBe(Math.ceil(600 / 30) + 18)
-    expect((await post('init', { amount: 21, paymentHash: r.hash, userPubkey: user })).body).toEqual(a.body)
+    expect((await post('init', { scriptVersion: 2, amount: 21, paymentHash: r.hash, userPubkey: user })).body).toEqual(a.body)
 
     // D10: any amount; a plain description becomes the memo, never beside a hash.
     const big = newReceiver()
-    const b = await post('init', { amount: 400, paymentHash: big.hash, userPubkey: user, description: 'tea' })
+    const b = await post('init', { scriptVersion: 2, amount: 400, paymentHash: big.hash, userPubkey: user, description: 'tea' })
     expect(b.status).toBe(200)
     expect(await lnd.decodeInvoice(b.body.invoice)).toMatchObject({ valueSat: 400, paymentHash: big.hash })
     // ≥ dust → the VHTLC, its hold invoice sized for R4 (a claim d_s after an unroll begun at T)
@@ -164,8 +166,8 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
     const t = receiveTimeouts(policyFor(Number(info.unilateralExitDelay), info.network), 0, knobs.receiveWindowSecs)
     expect((await lnd.decodeInvoice(b.body.invoice)).cltvExpiry).toBe(t.finalCltvBlocks)
     await lnd.cancelHoldInvoice(big.hash)
-    expect((await post('init', { amount: 400, paymentHash: newReceiver().hash, userPubkey: user, description: 'x', descriptionHash })).body.error).toContain('not both')
-    expect((await post('init', { amount: 21, paymentHash: 'xyz', userPubkey: user })).body.error).toBe('invalid parameter: paymentHash')
+    expect((await post('init', { scriptVersion: 2, amount: 400, paymentHash: newReceiver().hash, userPubkey: user, description: 'x', descriptionHash })).body.error).toContain('not both')
+    expect((await post('init', { scriptVersion: 2, amount: 21, paymentHash: 'xyz', userPubkey: user })).body.error).toBe('invalid parameter: paymentHash')
     expect((await fetch(`${base}/v1/swap/receive/status?swapId=nope`)).status).toBe(400)
     await lnd.cancelHoldInvoice(r.hash)
   }, 60_000)
@@ -173,7 +175,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
   test('init refuses (503) when the float cannot fund — no unpayable invoice is ever issued', async () => {
     const empty = new ReceiveService({ store, signer: new ArkSigner(randomBytes(32), ARKD_URL!), lnd, knobs, log, locks, emit: () => {} })
     const r = newReceiver()
-    const err = await empty.init({ amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) }).catch((e) => e)
+    const err = await empty.init({ scriptVersion: 2, amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) }).catch((e) => e)
     expect(err.status).toBe(503)
     // The public answer names no coins: the float's shape is the operator's (logged).
     expect(err.message).toBe('cannot take this receive right now')
@@ -182,13 +184,13 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
 
   test('full receive: pay → funded (fast path) → claim with the preimage → settle; settle again is idempotent (F12)', async () => {
     const r = newReceiver()
-    const init = await post('init', { amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
+    const init = await post('init', { scriptVersion: 2, amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
     peerPays(init.body.invoice)
     const st = await waitFor('funded', async () => {
       const s = await status(init.body.swapId)
       return s.state === 'funded' ? s : undefined
     })
-    expect(Object.keys(st).sort()).toEqual(['boltzPubkey', 'boltzScriptDelay', 'exitDelay', 'fundingOutpoint', 'presigs', 'refundLocktime', 'script', 'state'])
+    expect(Object.keys(st).sort()).toEqual(['boltzPubkey', 'boltzScriptDelay', 'exitDelay', 'fundingOutpoint', 'presigs', 'refundLocktime', 'script', 'scriptVersion', 'state'])
     const { claimTxid, shared } = await claim(st, r, 21)
 
     expect((await post('settle', { swapId: init.body.swapId, preimage: r.preimage })).body).toEqual({ settled: true })
@@ -203,7 +205,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
   test('dust+ VHTLC receive: funded with exactly a, claimed through the claim leaf alone; arkswapd harvests the preimage from that claim', async () => {
     const r = newReceiver()
     const userXOnly = await r.user.xOnlyPublicKey()
-    const init = await post('init', { amount: 400, paymentHash: r.hash, userPubkey: hex.encode(userXOnly) })
+    const init = await post('init', { scriptVersion: 2, amount: 400, paymentHash: r.hash, userPubkey: hex.encode(userXOnly) })
     expect(init.body.script).toBe('vhtlc')
     peerPays(init.body.invoice)
     const st = await waitFor('funded', async () => {
@@ -217,6 +219,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
     const info = await signer.getInfo()
     const server = await signer.serverXOnly()
     const script = buildVhtlc({
+      version: 2,
       sender: hex.decode(st.boltzPubkey),
       receiver: userXOnly,
       server,
@@ -250,7 +253,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
   test('F14: a restart loses the listener — the resume pass funds the held invoice', async () => {
     const before = new ReceiveService({ store, signer, lnd, knobs, log, locks, emit: () => {} })
     const r = newReceiver()
-    const init = await before.init({ amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
+    const init = await before.init({ scriptVersion: 2, amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
     before.close() // "restart": the in-memory subscription is gone
     peerPays(init.invoice)
     await waitFor('the HTLC held', async () => ((await lnd.lookupInvoice(r.hash)).state === 'ACCEPTED' ? true : undefined))
@@ -265,7 +268,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
 
   test('F14: a hold invoice cancelled before funding resolves to failed', async () => {
     const r = newReceiver()
-    const init = await post('init', { amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
+    const init = await post('init', { scriptVersion: 2, amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
     await lnd.cancelHoldInvoice(r.hash)
     await service.resumeInvoiceIssued(init.body.swapId)
     expect(store.get(init.body.swapId)?.state).toBe('failed')
@@ -273,7 +276,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
 
   test('settle refuses a wrong preimage and a swap that is not funded', async () => {
     const r = newReceiver()
-    const init = await post('init', { amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
+    const init = await post('init', { scriptVersion: 2, amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
     expect((await post('settle', { swapId: init.body.swapId, preimage: 'ab'.repeat(32) })).body.error).toBe('preimage does not match the invoice payment hash')
     expect((await post('settle', { swapId: init.body.swapId, preimage: r.preimage })).body.error).toContain('is invoice_issued, not settleable')
     await lnd.cancelHoldInvoice(r.hash)
@@ -285,7 +288,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
     const coin = await waitFor('its single coin', async () => (await lone.ownVtxos())[0])
     const svc = new ReceiveService({ store, signer: lone, lnd, knobs, log, locks, emit: () => {} })
     const r = newReceiver()
-    const init = await svc.init({ amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
+    const init = await svc.init({ scriptVersion: 2, amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
     // Spend the only coin elsewhere before the payer pays.
     const self = await lone.selfScript()
     const away = (await signer.receiveAddress()).pkScript
@@ -297,4 +300,66 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
     await waitFor('the payer refunded', () => peerPaymentStatus(r.hash) === 'FAILED' || undefined)
     svc.close()
   }, 120_000)
+
+  // Lightning settles a hold invoice only with a 32-byte preimage (BOLT #2's
+  // update_fulfill_htlc carries exactly 32), so a claim leaf must take nothing
+  // else: a longer one that still hashes to H would claim the coins with a
+  // secret arkswapd can never settle with. Last in the file: the coins stay
+  // locked until arkswapd's refund at T.
+  test('the claim leaves take only a 32-byte preimage — the length Lightning settles with', async () => {
+    const longPreimage = () => {
+      const preimage = randomBytes(33).toString('hex')
+      return { user: SingleKey.fromPrivateKey(randomBytes(32)), preimage, hash: sha256(preimage) }
+    }
+    const fundedFor = async (r: ReturnType<typeof longPreimage>, amount: number) => {
+      const init = await post('init', { scriptVersion: 2, amount, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
+      peerPays(init.body.invoice)
+      const st = await waitFor('funded', async () => {
+        const s = await status(init.body.swapId)
+        return s.state === 'funded' ? s : undefined
+      })
+      return { swapId: init.body.swapId as string, st }
+    }
+    const stillUnspent = async (outpoint: string) => {
+      const [txid, vout] = outpoint.split(':')
+      const { vtxos } = await signer.indexer.getVtxos({ outpoints: [{ txid: txid!, vout: Number(vout) }] })
+      return vtxos[0] !== undefined && !vtxos[0].isSpent
+    }
+
+    // the VHTLC (dust and up): its claim leaf, alone
+    const v = longPreimage()
+    const vhtlc = await fundedFor(v, 400)
+    expect(vhtlc.st.script).toBe('vhtlc')
+    const userXOnly = await v.user.xOnlyPublicKey()
+    const server = await signer.serverXOnly()
+    const script = buildVhtlc({
+      version: 2,
+      sender: hex.decode(vhtlc.st.boltzPubkey),
+      receiver: userXOnly,
+      server,
+      paymentHash: hex.decode(v.hash),
+      timeouts: { refundLocktime: vhtlc.st.refundLocktime, ...vhtlc.st.vhtlc },
+    })
+    const [txid, vout] = vhtlc.st.fundingOutpoint.split(':')
+    const d = BigInt(vhtlc.st.exitDelay)
+    const ours = new DefaultVtxo.Script({ pubKey: userXOnly, serverPubKey: server, csvTimelock: { type: d >= 512n ? 'seconds' : 'blocks', value: d } })
+      .address(hrpOf(await signer.getInfo()), server)
+    const shared: SharedVtxo = { txid, vout: Number(vout), value: 400, script }
+    await expect(
+      claimAlone(shared, [{ script: ours.pkScript, amount: 400n }], await signer.serverUnroll(), v.user, hex.decode(v.preimage), signer.ark),
+    ).rejects.toThrow('OP_EQUALVERIFY failed') // the size check: the leaf's only EQUALVERIFY
+    expect(await stillUnspent(vhtlc.st.fundingOutpoint)).toBe(true)
+
+    // the 4-leaf (sub-dust): its presigned claim
+    const f = longPreimage()
+    const four = await fundedFor(f, 21)
+    expect(four.st.script).toBe('atomic4')
+    await expect(claim(four.st, f, 21)).rejects.toThrow('OP_EQUALVERIFY failed')
+    expect(await stillUnspent(four.st.fundingOutpoint)).toBe(true)
+
+    for (const [r, s] of [[v, vhtlc], [f, four]] as const) {
+      expect(store.get(s.swapId)?.state).toBe('funded')
+      await lnd.cancelHoldInvoice(r.hash)
+    }
+  }, 180_000)
 })

@@ -1,8 +1,9 @@
-import { VHTLC, type RelativeTimelock } from '@arkade-os/sdk'
+import type { RelativeTimelock } from '@arkade-os/sdk'
 import { SwapDirection } from './params'
-import { ripemd160 } from './script'
+import { ripemd160, type ScriptVersion } from './script'
+import { VhtlcScript } from './vhtlc_script'
 
-// Dust+ swaps on the SDK's standard VHTLC (arkswap-core PROTOCOL.md):
+// Dust+ swaps on the VHTLC (vhtlc_script.ts, arkswap-core PROTOCOL.md):
 // the receiver has a unilateral leaf (preimage + CSV d_c) that matures before
 // the sender's (CSV d_s), so a swap pushed on chain still pays the side that
 // holds the preimage. Sub-dust stays on the 4-leaf script (script.ts).
@@ -314,8 +315,11 @@ export function buildVhtlc(a: {
   server: Uint8Array
   paymentHash: Uint8Array
   timeouts: OfferedVhtlc
-}): VHTLC.Script {
-  return new VHTLC.Script({
+  /** The swap row's ScriptVersion. */
+  version: ScriptVersion
+}): VhtlcScript {
+  return new VhtlcScript({
+    version: a.version,
     sender: a.sender,
     receiver: a.receiver,
     server: a.server,

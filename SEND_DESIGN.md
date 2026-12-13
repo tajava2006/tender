@@ -210,7 +210,7 @@ as offchain-unspendable on the bridge too.**
 
 ## 6b. LN send of dust+: the VHTLC and its on-chain end (F32, 2026-11)
 
-A Lightning send of dust or more funds the SDK VHTLC (`packages/arkswap-core/src/vhtlc.ts`,
+A Lightning send of dust or more funds the VHTLC (`packages/arkswap-core/src/vhtlc.ts`,
 `packages/arkswap-core/PROTOCOL.md`): the bridge is its sender, arkswapd its
 receiver. Before funding, `checkSendOffer` holds arkswapd's offer to the timing
 inequalities (S1–S3: its claim leaf matures before our lone refund, T leaves an

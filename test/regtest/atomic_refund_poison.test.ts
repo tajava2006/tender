@@ -100,7 +100,7 @@ describe.skipIf(!ARKD || !REGTEST_DIR)('poisoned refund txid on regtest', () => 
       const T = BigInt(Math.max(mtp, Math.floor(Date.now() / 1000)) + 20)
       const H = randomBytes(32)
       const peer = await SingleKey.fromPrivateKey(randomBytes(32)).xOnlyPublicKey()
-      const script = new AtomicVtxoScript({ funder: await identity.xOnlyPublicKey(), claimer: peer, server, paymentHash: H, refundLocktime: T, exitDelay: info.unilateralExitDelay })
+      const script = new AtomicVtxoScript({ version: 2, funder: await identity.xOnlyPublicKey(), claimer: peer, server, paymentHash: H, refundLocktime: T, exitDelay: info.unilateralExitDelay })
       await wallet.send({ address: script.address('tark', server).encode(), amount: V })
       const v = await waitFor('the shared vtxo', async () =>
         (await indexer.getVtxos({ scripts: [hex.encode(script.pkScript)], spendableOnly: true })).vtxos.find((x) => x.value === V),
@@ -108,6 +108,7 @@ describe.skipIf(!ARKD || !REGTEST_DIR)('poisoned refund txid on regtest', () => 
       const shared: SharedVtxo = { txid: v.txid, vout: v.vout, value: v.value, script }
 
       repo.create({
+        scriptVersion: 2,
         id: 'poison-swap',
         direction: SwapDirection.Send,
         paymentHash: hex.encode(H),

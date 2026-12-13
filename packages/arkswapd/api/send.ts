@@ -30,7 +30,7 @@ import { sameInvoice } from '../lnd/internal.ts'
 import { maxCltvBlocks, sendWindowSecs } from '../send_window.ts'
 import { DuplicatePaymentHash, type SwapRow, type SwapStore } from '../store.ts'
 import type { ServerSendState } from '../state.ts'
-import { badRequest, HttpError, validateArgs, xOnlyHex, type SwapLocks } from './http_error.ts'
+import { badRequest, HttpError, requireScriptVersion, validateArgs, xOnlyHex, type SwapLocks } from './http_error.ts'
 
 // Atomic SEND (ARK → LN), any amount (D11), server side. We are the CLAIMER
 // and commit no capital: the user funds the swap script, we verify, pay the
@@ -109,7 +109,9 @@ export class SendService {
     const args = validateArgs(body, [
       { name: 'invoice', type: 'string' },
       { name: 'userPubkey', type: 'string' },
+      { name: 'scriptVersion', type: 'number', optional: true },
     ])
+    const scriptVersion = requireScriptVersion(args.scriptVersion)
     const invoice = args.invoice as string
     const userPubkey = xOnlyHex('userPubkey', args.userPubkey)
     const { signer, store, knobs } = this.d
@@ -128,7 +130,7 @@ export class SendService {
     const policy = policyFor(Number(info.unilateralExitDelay), info.network)
     let swap = store.getByPaymentHash(decoded.paymentHash, 'send')
     if (swap) {
-      if (!(swap.state === 'init' && swap.refundLocktime > nowSecs() + knobs.payMarginSecs)) {
+      if (!(swap.state === 'init' && swap.refundLocktime > nowSecs() + knobs.payMarginSecs && swap.scriptVersion === scriptVersion)) {
         throw badRequest(`invoice already has an atomic swap in progress (${swap.state})`)
       }
     } else {
@@ -169,6 +171,7 @@ export class SendService {
           feeSats,
           selfDelay: info.unilateralExitDelay,
           invoice,
+          scriptVersion,
           vhtlc: t && {
             claimDelaySecs: t.claimDelaySecs,
             refundDelaySecs: t.refundDelaySecs,
@@ -197,6 +200,7 @@ export class SendService {
       // 'vhtlc': fund the VHTLC built from these delays + refundLocktime (we are
       // its receiver, boltzPubkey); no presig. 'atomic4': the 4-leaf flow.
       script: swap.vhtlc ? 'vhtlc' : 'atomic4',
+      scriptVersion: swap.scriptVersion,
       ...(swap.vhtlc ? { vhtlc: swap.vhtlc } : {}),
     }
   }
@@ -216,6 +220,7 @@ export class SendService {
           server,
           paymentHash: hex.decode(swap.paymentHash),
           timeouts: { refundLocktime: swap.refundLocktime, ...swap.vhtlc },
+          version: swap.scriptVersion,
         })
       : new AtomicVtxoScript({
           funder: user,
@@ -224,6 +229,7 @@ export class SendService {
           paymentHash: hex.decode(swap.paymentHash),
           refundLocktime: BigInt(swap.refundLocktime),
           exitDelay: delay,
+          version: swap.scriptVersion,
         })
     const funderAddress = new DefaultVtxo.Script({
       pubKey: user,

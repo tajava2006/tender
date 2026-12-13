@@ -17,7 +17,7 @@ import {
 // exact encoding, so the leaf bytes MUST stay byte-identical (regression
 // fixtures in test/unit/atomic_script.test.ts guard it).
 //
-//   1 claim  : ConditionMultisig{ HASH160 ripemd160(H) EQUAL, [F, C, server] }
+//   1 claim  : ConditionMultisig{ hashlock(H, version), [F, C, server] }
 //   2 refund : CLTVMultisig{ T, [F, server] }
 //   3 cancel : Multisig{ [F, C, server] }
 //   4 uexit  : CSVMultisig{ d, [F] }
@@ -28,23 +28,52 @@ export function ripemd160(data: Uint8Array): Uint8Array {
 }
 
 /**
- * The hashlock condition for the claim leaf: `OP_HASH160 <ripemd160(H)> OP_EQUAL`.
- * Commits HASH160(preimage) = ripemd160(sha256(preimage)) = ripemd160(H) and is
- * satisfied by revealing the raw preimage in the witness — identical to the
- * production VHTLC preimage condition, so the same LN preimage settles both.
+ * Which hashlock a swap's scripts carry. Stored on each swap row on both sides,
+ * because a row is rebuilt from what it was created with.
+ *
+ *  1 — `OP_HASH160 <ripemd160(H)> OP_EQUAL`: any preimage length.
+ *  2 — `OP_SIZE 32 OP_EQUALVERIFY` first (BOLT3's HTLC check; the SDK's old
+ *      VHTLC.ScriptV2 bytes). Lightning only settles a 32-byte preimage, so a
+ *      lock that takes any other length lets a receiver claim the swap with a
+ *      preimage the hold invoice can never be settled with (F44). Both locks
+ *      must accept exactly the same secrets.
+ */
+export type ScriptVersion = 1 | 2
+
+/** The version every new swap uses. */
+export const SCRIPT_VERSION: ScriptVersion = 2
+
+export function isScriptVersion(v: unknown): v is ScriptVersion {
+  return v === 1 || v === 2
+}
+
+/**
+ * The hashlock condition on a 20-byte HASH160 (= ripemd160(H)), hand-encoded:
+ * byte-identical to @scure/btc-signer's Script.encode(['HASH160', h, 'EQUAL'])
+ * and, for version 2, (['SIZE', 32, 'EQUALVERIFY', 'HASH160', h, 'EQUAL']).
+ * Encoding it ourselves keeps this module free of a direct @scure/btc-signer import.
+ */
+export function hashlockCondition(preimageHash: Uint8Array, version: ScriptVersion): Uint8Array {
+  if (preimageHash.length !== 20) throw new Error(`preimage hash must be 20 bytes, got ${preimageHash.length}`)
+  const hash160 = [0xa9, 0x14, ...preimageHash, 0x87]
+  if (version === 1) return Uint8Array.from(hash160)
+  if (version === 2) return Uint8Array.from([0x82, 0x01, 0x20, 0x88, ...hash160])
+  throw new Error(`unknown script version ${version as number}`)
+}
+
+/**
+ * The hashlock for the claim leaves, from H = sha256(preimage): HASH160(preimage)
+ * = ripemd160(sha256(preimage)) = ripemd160(H), satisfied by revealing the raw
+ * preimage in the witness — the same condition the VHTLC uses, so the same LN
+ * preimage settles both.
  *
  * @param paymentHash H = sha256(preimage), the 32-byte BOLT11 payment hash.
  */
-export function hashlockConditionScript(paymentHash: Uint8Array): Uint8Array {
+export function hashlockConditionScript(paymentHash: Uint8Array, version: ScriptVersion): Uint8Array {
   if (paymentHash.length !== 32) {
     throw new Error(`paymentHash (H = sha256(preimage)) must be 32 bytes, got ${paymentHash.length}`)
   }
-  // Hand-encoded OP_HASH160 <20-byte push> OP_EQUAL — byte-identical to
-  // @scure/btc-signer's Script.encode(['HASH160', h, 'EQUAL']). Encoding it
-  // ourselves keeps this module free of a direct @scure/btc-signer import, so
-  // the arkswapd vendored copy (§8 [#03]) doesn't mix btc-signer versions
-  // (arkswapd's 2.2.0 vs the SDK's nested 2.0.1) on shared PSBT objects.
-  return Uint8Array.from([0xa9, 0x14, ...ripemd160(paymentHash), 0x87])
+  return hashlockCondition(ripemd160(paymentHash), version)
 }
 
 /** x-only (32-byte) participant keys for the shared script. */
@@ -61,6 +90,8 @@ export interface AtomicScriptOptions extends AtomicScriptKeys {
   refundLocktime: bigint
   /** d — CSV delay for the uexit leaf; the server's unilateralExitDelay as-is. */
   exitDelay: bigint
+  /** The hashlock's version (ScriptVersion) — the row's, never assumed. */
+  version: ScriptVersion
 }
 
 // arkd reads timelock UNITS by magnitude (≥512 = seconds, <512 = blocks). Both
@@ -88,7 +119,7 @@ export class AtomicVtxoScript extends VtxoScript {
   readonly uexitLeafHex: string
 
   constructor(readonly options: AtomicScriptOptions) {
-    const { funder, claimer, server, paymentHash, refundLocktime, exitDelay } = options
+    const { funder, claimer, server, paymentHash, refundLocktime, exitDelay, version } = options
     assertXOnly(funder, 'funder')
     assertXOnly(claimer, 'claimer')
     assertXOnly(server, 'server')
@@ -96,7 +127,7 @@ export class AtomicVtxoScript extends VtxoScript {
     if (exitDelay <= 0n) throw new Error('exitDelay (d) must be > 0')
 
     const claim = ConditionMultisigTapscript.encode({
-      conditionScript: hashlockConditionScript(paymentHash),
+      conditionScript: hashlockConditionScript(paymentHash, version),
       pubkeys: [funder, claimer, server],
     }).script
     const refund = CLTVMultisigTapscript.encode({

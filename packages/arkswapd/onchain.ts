@@ -337,6 +337,7 @@ export class OnchainExecutor {
       server: await this.d.signer.serverXOnly(),
       paymentHash: hex.decode(row.paymentHash),
       timeouts: { refundLocktime: row.refundLocktime, ...row.vhtlc! },
+      version: row.scriptVersion,
     })
   }
 }

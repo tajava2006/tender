@@ -1,3 +1,5 @@
+import { SCRIPT_VERSION, type ScriptVersion } from 'arkswap-core'
+
 // Same error shape the Boltz fork served (`{ error }`, 400 by default), so the
 // bridge's existing client reads arkswapd unchanged.
 
@@ -33,6 +35,18 @@ export const validateArgs = (body: unknown, specs: readonly ArgSpec[]): Record<s
     out[spec.name] = value
   }
   return out
+}
+
+/**
+ * The hashlock version a client builds its scripts with: a new swap opens only
+ * on the current one (F44), so an older wallet is told to update before
+ * anything is funded instead of failing to match our script.
+ */
+export const requireScriptVersion = (value: unknown): ScriptVersion => {
+  if (value !== SCRIPT_VERSION) {
+    throw badRequest(`this wallet's swap scripts are out of date (scriptVersion ${value ?? 'missing'}, arkswapd needs ${SCRIPT_VERSION}): update the wallet`)
+  }
+  return SCRIPT_VERSION
 }
 
 /** A counterparty key: 32-byte x-only hex, or a 33-byte compressed key reduced to x-only. */

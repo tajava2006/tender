@@ -3,6 +3,7 @@ import { SwapDirection } from 'arkswap-core'
 import { assertTransition, isTerminal, type AtomicSwapState } from 'arkswap-core'
 import type { AtomicPresig } from 'arkswap-core'
 import type { VhtlcDelays } from 'arkswap-core'
+import { isScriptVersion, type ScriptVersion } from 'arkswap-core'
 
 // Persistent store for in-flight atomic swaps (docs/archive/ATOMIC_SUBDUST_PLAN.md §3.4).
 // Pre-signatures, the preimage, and swap state MUST survive a restart — losing
@@ -28,6 +29,7 @@ export const ATOMIC_SWAPS_SCHEMA = `
     exit_delay        INTEGER,                   -- d (unilateral exit delay) at swap creation
     vhtlc             TEXT,                      -- VHTLC delays (JSON); NULL = 4-leaf (db.ts v6)
     fee               INTEGER,                   -- send: arkswapd's fee (sats) (db.ts v8)
+    script_version    INTEGER NOT NULL DEFAULT 1, -- the hashlock's ScriptVersion (db.ts v9)
     created_at        INTEGER NOT NULL,
     updated_at        INTEGER NOT NULL
   );
@@ -53,6 +55,8 @@ export interface AtomicSwapRow {
   vhtlc?: VhtlcDelays
   /** send: arkswapd's fee in sats, so a+fee is what left the wallet. Absent on rows before db.ts v8. */
   fee?: number
+  /** The hashlock version the swap's script was built with (1 on rows before db.ts v9). */
+  scriptVersion: ScriptVersion
   /** unix MILLISECONDS (create() writes Date.now()) — not seconds like refundLocktime */
   createdAt: number
   updatedAt: number
@@ -71,6 +75,7 @@ export interface NewAtomicSwap {
   exitDelay?: number
   vhtlc?: VhtlcDelays
   fee?: number
+  scriptVersion: ScriptVersion
 }
 
 export class DuplicateSwapError extends Error {
@@ -95,8 +100,14 @@ interface DbRow {
   exit_delay: number | null
   vhtlc: string | null
   fee: number | null
+  script_version: number
   created_at: number
   updated_at: number
+}
+
+function toScriptVersion(v: number): ScriptVersion {
+  if (!isScriptVersion(v)) throw new Error(`atomic swap row with unknown script_version ${v}`)
+  return v
 }
 
 function fromDb(r: DbRow): AtomicSwapRow {
@@ -115,6 +126,7 @@ function fromDb(r: DbRow): AtomicSwapRow {
     exitDelay: r.exit_delay ?? undefined,
     vhtlc: r.vhtlc ? (JSON.parse(r.vhtlc) as VhtlcDelays) : undefined,
     fee: r.fee ?? undefined,
+    scriptVersion: toScriptVersion(r.script_version),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }
@@ -136,8 +148,8 @@ export class SqliteAtomicSwapRepository {
       this.db
         .query(
           `INSERT INTO atomic_swaps
-             (id, direction, payment_hash, state, amount, refund_locktime, invoice, preimage, peer_pubkey, exit_delay, vhtlc, fee, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, direction, payment_hash, state, amount, refund_locktime, invoice, preimage, peer_pubkey, exit_delay, vhtlc, fee, script_version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           swap.id,
@@ -152,6 +164,7 @@ export class SqliteAtomicSwapRepository {
           swap.exitDelay ?? null,
           swap.vhtlc ? JSON.stringify(swap.vhtlc) : null,
           swap.fee ?? null,
+          swap.scriptVersion,
           now,
           now,
         )

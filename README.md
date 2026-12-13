@@ -45,7 +45,7 @@ nostr client  ──┐
 
 Funds live as VTXOs in your Ark wallet. Every Lightning payment, either
 way, is arkswapd's atomic swap: the preimage that pays one side is the one
-that settles the other. From dust up the swap output is the SDK's standard
+that settles the other. From dust up the swap output is a
 VHTLC — each side can take its part on chain alone, so neither arkswapd nor
 the Ark server (even together) can keep both the payment and the coin, and
 the bridge does that on-chain step itself if it has to. Below dust it is a

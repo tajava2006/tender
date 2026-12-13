@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { canServerTransition, initialState, type Direction, type ServerState } from './state.ts'
+import { isScriptVersion, type ScriptVersion } from 'arkswap-core'
 
 // Swap rows must survive a restart: presigs, preimage and state are what let a
 // half-done swap still be claimed, refunded or settled.
@@ -101,6 +102,14 @@ const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_swaps_direction_state ON swaps(direction, state);
     `,
   },
+  {
+    version: 5,
+    description: "the swap's hashlock version (arkswap-core ScriptVersion)",
+    // 1 on every row before this (HASH160 only); new swaps carry the client's
+    // version, which must be the current one (F44: OP_SIZE 32 first). A row is
+    // rebuilt with the version it was created with.
+    sql: `ALTER TABLE swaps ADD COLUMN script_version INTEGER NOT NULL DEFAULT 1;`,
+  },
 ]
 
 export interface SwapRow {
@@ -124,6 +133,8 @@ export interface SwapRow {
   onchain: OnchainProgress | null
   /** A receive only: the send swap paying it here rather than over Lightning (lnd/internal.ts). */
   internalSend: string | null
+  /** The hashlock version both scripts were built with. */
+  scriptVersion: ScriptVersion
   createdAt: number
   updatedAt: number
 }
@@ -157,6 +168,7 @@ export interface NewSwap {
   selfDelay?: bigint
   invoice?: string
   vhtlc?: VhtlcDelays
+  scriptVersion: ScriptVersion
 }
 
 /** Fields a transition may set in the same atomic UPDATE as the state change. */
@@ -190,6 +202,7 @@ interface DbRow {
   vhtlc: string | null
   onchain: string | null
   internal_send: string | null
+  script_version: number
   created_at: number
   updated_at: number
 }
@@ -212,9 +225,15 @@ const fromDb = (r: DbRow): SwapRow => ({
   vhtlc: r.vhtlc === null ? null : (JSON.parse(r.vhtlc) as VhtlcDelays),
   onchain: r.onchain === null ? null : (JSON.parse(r.onchain) as OnchainProgress),
   internalSend: r.internal_send,
+  scriptVersion: toScriptVersion(r.script_version),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 })
+
+const toScriptVersion = (v: number): ScriptVersion => {
+  if (!isScriptVersion(v)) throw new Error(`swap row with unknown script_version ${v}`)
+  return v
+}
 
 const nowSecs = () => Math.floor(Date.now() / 1000)
 
@@ -246,8 +265,8 @@ export class SwapStore {
       this.db
         .query(
           `INSERT INTO swaps (id, direction, payment_hash, state, amount, refund_locktime, user_pubkey,
-             fee_sats, self_delay, invoice, vhtlc, created_at, updated_at)
-           VALUES ($id, $direction, $hash, $state, $amount, $T, $user, $fee, $delay, $invoice, $vhtlc, $now, $now)`,
+             fee_sats, self_delay, invoice, vhtlc, script_version, created_at, updated_at)
+           VALUES ($id, $direction, $hash, $state, $amount, $T, $user, $fee, $delay, $invoice, $vhtlc, $version, $now, $now)`,
         )
         .run({
           id: s.id,
@@ -261,6 +280,7 @@ export class SwapStore {
           delay: s.selfDelay === undefined ? null : s.selfDelay.toString(),
           invoice: s.invoice ?? null,
           vhtlc: s.vhtlc ? JSON.stringify(s.vhtlc) : null,
+          version: s.scriptVersion,
           now,
         })
     } catch (e) {

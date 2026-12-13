@@ -405,7 +405,7 @@ settled to the replacement txid.
 
 ### 5b. Swap VHTLCs (F32, 2026-11)
 
-A dust+ Lightning swap rides the SDK VHTLC (operator workspace
+A dust+ Lightning swap rides the VHTLC (operator workspace
 `PROTOCOL.md`), and two of its outcomes need this engine, started by the
 swap reconcilers rather than the operator (`startExit` in the atomic deps):
 

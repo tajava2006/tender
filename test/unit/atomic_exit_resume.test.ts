@@ -35,6 +35,7 @@ const mustNotRefund = async (): Promise<never> => {
 
 function plant(id: string, paymentHash: string): void {
   repo.create({
+    scriptVersion: 2,
     id,
     direction: SwapDirection.Send,
     paymentHash,

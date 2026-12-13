@@ -127,7 +127,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('the executor on a receive: the
     const preimage = randomBytes(32).toString('hex')
     const hash = sha256(preimage)
     const user = SingleKey.fromPrivateKey(randomBytes(32))
-    const init = await service.init({ amount: 5_000, paymentHash: hash, userPubkey: hex.encode(await user.xOnlyPublicKey()) })
+    const init = await service.init({ scriptVersion: 2, amount: 5_000, paymentHash: hash, userPubkey: hex.encode(await user.xOnlyPublicKey()) })
     expect(init.script).toBe('vhtlc')
     peerPays(init.invoice)
     const row = await waitFor('funded', () => {
@@ -147,6 +147,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('the executor on a receive: the
       return store.get(init.swapId)?.onchain?.stage === 'csv_wait' ? true : undefined
     })
     const script = buildVhtlc({
+      version: 2,
       sender: await signer.xOnlyPublicKey(),
       receiver: await user.xOnlyPublicKey(),
       server: await signer.serverXOnly(),
