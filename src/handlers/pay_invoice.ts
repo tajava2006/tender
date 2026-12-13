@@ -5,7 +5,7 @@ import type { Wallet } from '@arkade-os/sdk'
 import { cycleSpentMsat } from '../lib/budget'
 import { NwcError } from '../lib/errors'
 import { recordNwcLn } from '../history'
-import { failOutgoing, settleOutgoing } from '../ln_ledger'
+import { failOutgoing, nwcSendsInFlight, settleOutgoing } from '../ln_ledger'
 import { LnSendRefused, LnSendUnresolved, sendLightning, type LightningRails } from '../ln_send'
 import { satsToMsats } from '../lib/msat'
 import type { Connection } from '../nostr/connections'
@@ -86,6 +86,24 @@ export async function handlePayInvoice(
   }
 
   const createdAt = Math.floor(Date.now() / 1000)
+  // Marked in the same sync block as the INSERT (no await between), so a
+  // reconcile pass never sees this row without the mark.
+  nwcSendsInFlight.add(deps.eventId)
+  try {
+    return await payInserted(deps, lightning, invoice, decoded, invoiceMsat, createdAt)
+  } finally {
+    nwcSendsInFlight.delete(deps.eventId)
+  }
+}
+
+async function payInserted(
+  deps: PayInvoiceDeps,
+  lightning: LightningRails,
+  invoice: string,
+  decoded: ReturnType<typeof decodeInvoice>,
+  invoiceMsat: number,
+  createdAt: number,
+): Promise<unknown> {
   deps.db
     .query(
       `INSERT INTO transactions (

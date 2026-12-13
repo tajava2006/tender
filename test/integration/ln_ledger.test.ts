@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { SqliteAtomicSwapRepository, SwapDirection, type AtomicSwapState } from '../../src/atomic'
-import { reconcileAtomicSendRows } from '../../src/ln_ledger'
+import { nwcSendsInFlight, reconcileAtomicSendRows } from '../../src/ln_ledger'
 import { createConnection } from '../../src/nostr/connections'
 import { openTempDb, type TempDb } from '../helpers/db'
 
@@ -75,9 +75,25 @@ describe('reconcileAtomicSendRows', () => {
     expect(row().state).toBe('pending')
   })
 
-  test('no atomic row: untouched', () => {
-    pendingRow()
+  // kill-storm 2026-12-13: killed between the NWC insert and the swap's
+  // creation, the row stayed pending for good and refused its invoice.
+  test('no atomic row and no pay_invoice behind it: failed, nothing booked', () => {
+    const id = pendingRow()
     reconcileAtomicSendRows(temp.db)
+    const r = temp.db.query<{ state: string; error: string }, []>('SELECT state, error FROM transactions').get()!
+    expect(r.state).toBe('failed')
+    expect(r.error).toContain('nothing was paid')
+    expect(spent(id)).toBe(0)
+  })
+
+  test('no atomic row yet, pay_invoice still on it (waiting on /send/init): left pending', () => {
+    pendingRow()
+    nwcSendsInFlight.add('evt-1')
+    try {
+      reconcileAtomicSendRows(temp.db)
+    } finally {
+      nwcSendsInFlight.delete('evt-1')
+    }
     expect(row().state).toBe('pending')
   })
 })
