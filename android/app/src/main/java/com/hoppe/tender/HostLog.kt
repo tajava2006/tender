@@ -1,4 +1,4 @@
-package com.hoppe.bridge
+package com.hoppe.tender
 
 import android.content.Context
 import android.util.Log
@@ -9,14 +9,14 @@ import java.util.Date
 import java.util.Locale
 
 // The core's console and the host's own lines, in one file in app storage:
-// `adb exec-out run-as com.hoppe.bridge cat files/bridge.log`. Rotates at
-// 4 MB into bridge.log.1, so it never grows without bound.
+// `adb exec-out run-as com.hoppe.tender cat files/tender.log`. Rotates at
+// 4 MB into tender.log.1, so it never grows without bound.
 object HostLog {
-    private const val TAG = "bridge"
+    private const val TAG = "tender"
     private const val MAX_BYTES = 4L * 1024 * 1024
     private val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US)
 
-    fun file(ctx: Context) = File(ctx.filesDir, "bridge.log")
+    fun file(ctx: Context) = File(ctx.filesDir, "tender.log")
 
     @Synchronized
     fun append(ctx: Context, line: String) {
@@ -24,7 +24,7 @@ object HostLog {
         Log.i(TAG, stamped)
         try {
             val f = file(ctx)
-            if (f.length() > MAX_BYTES) f.renameTo(File(ctx.filesDir, "bridge.log.1"))
+            if (f.length() > MAX_BYTES) f.renameTo(File(ctx.filesDir, "tender.log.1"))
             f.appendText(stamped + "\n")
         } catch (e: IOException) {
             Log.w(TAG, "log write failed", e)

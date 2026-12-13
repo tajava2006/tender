@@ -77,9 +77,9 @@ export function historyView(args: { page: HistoryPage; isFirstPage: boolean }): 
 
   const body = html`
     <p class="muted">
-      Every rail the bridge executes or observes: NWC & web Lightning, noffer/zap
+      Every rail Tender executes or observes: NWC & web Lightning, noffer/zap
       receives, Ark offchain sends, onchain deposits (boarding) and offboards.
-      Newest first. Amounts are the nominal; fees are the bridge's cost on top.
+      Newest first. Amounts are the nominal; fees are Tender's cost on top.
     </p>
     ${page.rows.length === 0
       ? html`<p>${isFirstPage ? 'No activity recorded yet.' : 'No older entries.'}</p>`

@@ -1,4 +1,4 @@
-# arkade-nwc-bridge
+# Tender
 
 A self-hosted [NIP-47 Nostr Wallet Connect](https://github.com/nostr-protocol/nips/blob/master/47.md)
 wallet service that gives a nostr client (Amethyst, Damus, Primal,
@@ -35,7 +35,7 @@ nostr client  ──┐
                 │   (NIP-47 over nostr relays)
                 ▼
        ╔══════════════════════╗      ┌────────────┐
-       ║  arkade-nwc-bridge   ║◄────►│ arkswapd   │  ◄── Lightning
+       ║  Tender              ║◄────►│ arkswapd   │  ◄── Lightning
        ║  (this repo, your    ║      │            │
        ║   machine, 24/7)     ║      └────────────┘
        ║                      ║      ┌────────────┐
@@ -105,7 +105,7 @@ Use this if you want the bridge inside an existing self-hosted stack
 compose network).
 
 ```bash
-docker build -t arkade-nwc-bridge .
+docker build -t tender .
 ```
 
 Add to your compose:
@@ -113,7 +113,7 @@ Add to your compose:
 ```yaml
 services:
   bridge:
-    build: ./arkade-nwc-bridge   # or `image: arkade-nwc-bridge`
+    build: ./tender   # or `image: tender`
     volumes:
       - ./bridge-data:/app/data
     ports:

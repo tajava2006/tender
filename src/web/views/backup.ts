@@ -13,18 +13,18 @@ export function backupView(args?: { error?: string }): RawHtml {
     body: html`
       <h2>Back up this wallet</h2>
       <p>
-        Downloads a complete copy of this bridge's database: your key (nsec), NWC
+        Downloads a complete copy of this wallet's database: your key (nsec), NWC
         connections, swap state, history and the exit vault.
         <strong>Anyone holding the file holds the wallet</strong> — keep it offline,
         and don't leave it in a downloads folder that syncs to a cloud.
       </p>
       <p>
-        <strong>Run one bridge per key.</strong> Two bridges on the same key both answer
+        <strong>Run the key in one place.</strong> Two copies of Tender on the same key both answer
         NWC requests and race each other's refreshes. When you move the wallet, stop
-        this bridge before you start the restored copy.
+        this one before you start the restored copy.
       </p>
       <p class="muted">
-        The copy is taken while the bridge runs and is consistent at that instant. A
+        The copy is taken while Tender runs and is consistent at that instant. A
         swap that moves afterwards is not in it — download a fresh copy before you move.
       </p>
       <form method="post" action="/backup/download">
@@ -72,7 +72,7 @@ export function bitcoinKeyView(key: BitcoinKey): RawHtml {
     BITCOIN_KEY_NOTES,
     html`<p>
       Everything the exit engine sweeps lands on this address. Import the descriptor into a
-      descriptor wallet to spend it with no bridge at all.
+      descriptor wallet to spend it without Tender.
     </p>`,
   )
 }

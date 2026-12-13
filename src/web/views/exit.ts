@@ -156,7 +156,7 @@ function finalSendSection(args: {
       Alternative that needs no signature: <a href="/backup#keys">Show as a Bitcoin key</a>
       on the Backup tab (or <code>bun run show-btc-key</code> on a desktop) gives this
       wallet's key as WIF + <code>tr()</code> descriptor — import it into any descriptor
-      wallet, rescan, done. The funds never depended on this bridge.
+      wallet, rescan, done. The funds never depended on Tender.
     </p>
   `
 
@@ -164,10 +164,10 @@ function finalSendSection(args: {
     return html`
       <h2>Final send — move everything to YOUR address</h2>
       <p class="muted">
-        The fuel address above is already yours alone, but its key lives in this
-        bridge. To finish an exit properly, sweep the fuel change plus every swept
+        The fuel address above is already yours alone, but its key lives in
+        Tender. To finish an exit properly, sweep the fuel change plus every swept
         vtxo to an address whose key you hold elsewhere. To rule out a paste error,
-        the bridge will only send to an address after you sign a challenge with
+        Tender will only send to an address after you sign a challenge with
         that address's key.
       </p>
       ${addressForm}

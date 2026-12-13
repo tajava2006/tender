@@ -54,7 +54,7 @@ export function issueDestChallenge(db: Db, network: Network, address: string): I
   if (!check.ok) return { ok: false, reason: check.reason }
 
   const nonce = hex.encode(crypto.getRandomValues(new Uint8Array(8)))
-  const challenge = `arkade-bridge final send: sweep ALL exit funds to ${trimmed} (nonce: ${nonce})`
+  const challenge = `tender final send: sweep ALL exit funds to ${trimmed} (nonce: ${nonce})`
   db.query(
     `INSERT INTO exit_dest (id, address, challenge, issued_at, verified_at, scheme, send_txid, sent_at)
      VALUES (1, ?, ?, ?, NULL, NULL, NULL, NULL)

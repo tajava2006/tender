@@ -242,7 +242,7 @@ describe('web server', () => {
     // No Origin, like every other POST in this file (CFG.httpPort is 0 here).
     const res = await fetch(`${base}/backup/download`, { method: 'POST', redirect: 'manual' })
     expect(res.status).toBe(200)
-    expect(res.headers.get('content-disposition')).toMatch(/^attachment; filename="bridge-npub1[a-z0-9]{7}-\d{8}-\d{6}\.sqlite"$/)
+    expect(res.headers.get('content-disposition')).toMatch(/^attachment; filename="tender-npub1[a-z0-9]{7}-\d{8}-\d{6}\.sqlite"$/)
     const bytes = new Uint8Array(await res.arrayBuffer())
     expect(new TextDecoder().decode(bytes.subarray(0, 15))).toBe('SQLite format 3')
     // The image is the live database: the account the earlier test created is in it.
