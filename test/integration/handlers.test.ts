@@ -8,6 +8,7 @@ import { handleListTransactions } from '../../src/handlers/list_transactions'
 import { handleLookupInvoice } from '../../src/handlers/lookup_invoice'
 import { handleMakeInvoice } from '../../src/handlers/make_invoice'
 import { handlePayInvoice } from '../../src/handlers/pay_invoice'
+import { nwcSendsInFlight, reconcileAtomicSendRows } from '../../src/ln_ledger'
 import { createConnection, type Connection } from '../../src/nostr/connections'
 import { openTempDb, type TempDb } from '../helpers/db'
 import {
@@ -267,6 +268,25 @@ describe('handlers', () => {
         handlePayInvoice(payDeps(newConn(temp), 'evt-g2', makeLightningStub({ payError: refusal })), { invoice }),
       ).rejects.toMatchObject({ code: 'INSUFFICIENT_BALANCE' })
       expect(rowOf('evt-g2')).toMatchObject({ state: 'failed' })
+    })
+
+    test('marks the send in flight from its INSERT until it returns, so the reconcile leaves its row alone', async () => {
+      for (const [eventId, outcome] of [['evt-m1', undefined], ['evt-m2', 'failed']] as const) {
+        const { preimage, invoice } = knownPreimageInvoice()
+        const stub = makeLightningStub(outcome ? { outcome } : { preimage })
+        let during: { marked: boolean; state: string | undefined } | undefined
+        const deps = {
+          ...payDeps(newConn(temp), eventId, stub),
+          send: (async (...args: Parameters<typeof stub.send>) => {
+            reconcileAtomicSendRows(temp.db) // no swap row yet, as while /send/init is awaited
+            during = { marked: nwcSendsInFlight.has(eventId), state: rowOf(eventId)?.state }
+            return stub.send(...args)
+          }) as typeof stub.send,
+        }
+        await handlePayInvoice(deps, { invoice }).catch(() => {})
+        expect(during).toEqual({ marked: true, state: 'pending' })
+        expect(nwcSendsInFlight.has(eventId)).toBe(false)
+      }
     })
 
     test('an unresolved outcome keeps the row pending (reservation held, retry refused)', async () => {

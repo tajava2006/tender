@@ -9,6 +9,14 @@ import { SqliteAtomicSwapRepository, SwapDirection } from './atomic'
 
 type OutgoingMatch = { requestEventId: string }
 
+/**
+ * The request_event_ids pay_invoice is driving in this process, from just
+ * before its row's INSERT until it returns. Between the INSERT and the swap
+ * row a send has no other trace (it may be waiting on /send/init); after a
+ * restart this is empty, which is how the reconcile tells the two apart.
+ */
+export const nwcSendsInFlight = new Set<string>()
+
 const matchSql = (m: OutgoingMatch): [string, string[]] => ['request_event_id = ?', [m.requestEventId]]
 
 /**
@@ -72,18 +80,31 @@ export function failOutgoing(db: Db, match: OutgoingMatch, error: string): boole
  * whole of it goes into the 'never' budget counter in the same transaction as
  * the flip (R2), changes-gated so a re-entrant pass never double-counts. A
  * swap row from before db.ts v8 has no fee and books the invoice alone.
+ *
+ * A row with no swap row at all, and no pay_invoice of this process behind
+ * it, was cut off between the NWC insert and the swap's creation, which
+ * atomicSend stores before it funds anything: nothing left the wallet, so it
+ * fails. Left pending, it would also refuse that invoice for good.
  */
 export function reconcileAtomicSendRows(db: Db): void {
   const now = Math.floor(Date.now() / 1000)
   const outgoing = db
-    .query<{ id: number; payment_hash: string; amount_msat: number }, []>(
-      `SELECT id, payment_hash, amount_msat FROM transactions WHERE type = 'outgoing' AND state = 'pending'`,
+    .query<{ id: number; payment_hash: string; amount_msat: number; request_event_id: string }, []>(
+      `SELECT id, payment_hash, amount_msat, request_event_id FROM transactions WHERE type = 'outgoing' AND state = 'pending'`,
     )
     .all()
   const repo = new SqliteAtomicSwapRepository(db)
   for (const row of outgoing) {
     const atomic = repo.getByPaymentHash(row.payment_hash)
-    if (!atomic || atomic.direction !== SwapDirection.Send) continue
+    if (!atomic) {
+      if (!nwcSendsInFlight.has(row.request_event_id)) {
+        db.query(
+          `UPDATE transactions SET state = 'failed', error = COALESCE(error, ?), settled_at = ? WHERE id = ? AND state = 'pending'`,
+        ).run('interrupted before the swap began; nothing was paid', now, row.id)
+      }
+      continue
+    }
+    if (atomic.direction !== SwapDirection.Send) continue
     if (atomic.state === 'claimed') {
       const paidMsat = Math.max((atomic.amount + (atomic.fee ?? 0)) * 1000, row.amount_msat)
       db.transaction(() => {
