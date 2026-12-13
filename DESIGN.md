@@ -18,7 +18,7 @@ Lightning experience without running a Lightning node.
 The Lightning side is handled by the Ark server operator's own atomic
 swap service over [Ark Protocol](https://github.com/arkade-os/ts-sdk)
 VTXOs: `arkswapd` (`packages/arkswapd/`), both directions, any amount —
-from dust up on the SDK's VHTLC, below dust on a 4-leaf shared vtxo; the
+from dust up on a VHTLC, below dust on a 4-leaf shared vtxo; the
 protocol is [packages/arkswap-core/PROTOCOL.md](packages/arkswap-core/PROTOCOL.md).
 Until 2026-11 this was Boltz submarine/reverse swaps; the migration record is
 the operator workspace's `archive/SOLVER_MIGRATION_PLAN.md`.

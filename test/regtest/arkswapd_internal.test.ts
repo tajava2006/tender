@@ -133,14 +133,14 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd: one user paying anot
   const newReceive = async (amount: number) => {
     const preimage = randomBytes(32).toString('hex')
     const user = SingleKey.fromPrivateKey(randomBytes(32))
-    const init = await post('receive/init', { amount, paymentHash: sha256(preimage), userPubkey: hex.encode(await user.xOnlyPublicKey()) })
+    const init = await post('receive/init', { scriptVersion: 2, amount, paymentHash: sha256(preimage), userPubkey: hex.encode(await user.xOnlyPublicKey()) })
     expect(init.status).toBe(200)
     return { preimage, hash: sha256(preimage), user, swapId: init.body.swapId as string, invoice: init.body.invoice as string, script: init.body.script as string }
   }
 
   /** The payer, as the bridge's atomicSend: init, fund the offered script, hand it over (fund is NOT awaited). */
   const pay = async (invoice: string, amount: number) => {
-    const init = await post('send/init', { invoice, userPubkey: hex.encode(await payer.xOnlyPublicKey()) })
+    const init = await post('send/init', { scriptVersion: 2, invoice, userPubkey: hex.encode(await payer.xOnlyPublicKey()) })
     expect(init.status).toBe(200)
     const i = init.body
     const server = await payer.serverXOnly()
@@ -151,7 +151,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd: one user paying anot
     let shared: SharedVtxo
     let presigs: unknown
     if (i.script === 'vhtlc') {
-      const script = buildVhtlc({ sender: await payer.xOnlyPublicKey(), receiver: hex.decode(i.boltzPubkey), server, paymentHash: H, timeouts: { refundLocktime: i.refundLocktime, ...i.vhtlc } })
+      const script = buildVhtlc({ version: 2, sender: await payer.xOnlyPublicKey(), receiver: hex.decode(i.boltzPubkey), server, paymentHash: H, timeouts: { refundLocktime: i.refundLocktime, ...i.vhtlc } })
       const V = amount + i.feeSats
       const coin = (await payer.ownVtxos()).find((v) => v.value >= V + 330)!
       const outputs = [
@@ -161,7 +161,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd: one user paying anot
       const op = await fundShared([inputOf(coin)], outputs, unroll, payer.identity, payer.ark)
       shared = { txid: op.txid, vout: op.vout, value: V, script }
     } else {
-      const script = new AtomicVtxoScript({ funder: await payer.xOnlyPublicKey(), claimer: hex.decode(i.boltzPubkey), server, paymentHash: H, refundLocktime: BigInt(i.refundLocktime), exitDelay: BigInt(i.exitDelay) })
+      const script = new AtomicVtxoScript({ version: 2, funder: await payer.xOnlyPublicKey(), claimer: hex.decode(i.boltzPubkey), server, paymentHash: H, refundLocktime: BigInt(i.refundLocktime), exitDelay: BigInt(i.exitDelay) })
       const coin = (await payer.ownVtxos())[0]!
       const op = await fundShared([inputOf(coin)], [{ script: script.pkScript, amount: BigInt(coin.value) }], unroll, payer.identity, payer.ark)
       shared = { txid: op.txid, vout: op.vout, value: coin.value, script }
@@ -191,11 +191,11 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd: one user paying anot
     const unroll = await signer.serverUnroll()
     let claimTxid: string
     if (st.script === 'vhtlc') {
-      const script = buildVhtlc({ sender: hex.decode(st.boltzPubkey), receiver: userXOnly, server, paymentHash: hex.decode(r.hash), timeouts: { refundLocktime: st.refundLocktime, ...st.vhtlc } })
+      const script = buildVhtlc({ version: 2, sender: hex.decode(st.boltzPubkey), receiver: userXOnly, server, paymentHash: hex.decode(r.hash), timeouts: { refundLocktime: st.refundLocktime, ...st.vhtlc } })
       const shared: SharedVtxo = { txid, vout: Number(vout), value: vtxos[0]!.value, script }
       claimTxid = await claimAlone(shared, [{ script: ours.pkScript, amount: BigInt(shared.value) }], unroll, r.user, hex.decode(r.preimage), signer.ark)
     } else {
-      const script = new AtomicVtxoScript({ funder: hex.decode(st.boltzPubkey), claimer: userXOnly, server, paymentHash: hex.decode(r.hash), refundLocktime: BigInt(st.refundLocktime), exitDelay: d })
+      const script = new AtomicVtxoScript({ version: 2, funder: hex.decode(st.boltzPubkey), claimer: userXOnly, server, paymentHash: hex.decode(r.hash), refundLocktime: BigInt(st.refundLocktime), exitDelay: d })
       const shared: SharedVtxo = { txid, vout: Number(vout), value: vtxos[0]!.value, script }
       const funderAddress = new DefaultVtxo.Script({ pubKey: hex.decode(st.boltzPubkey), serverPubKey: server, csvTimelock: { type: 'seconds', value: BigInt(st.boltzScriptDelay) } }).address(hrpOf(info), server)
       const split = computeClaimSplit({ funderAddress, claimerAddress: ours, fundingValue: shared.value, amount, dust: Number(info.dust) })
@@ -251,7 +251,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd: one user paying anot
     const r = await newReceive(400)
     peerPays(r.invoice)
     await waitFor('the outside payment to fund it', async () => ((await receiveStatus(r.swapId)).state === 'funded' ? true : undefined))
-    const init = await post('send/init', { invoice: r.invoice, userPubkey: hex.encode(await payer.xOnlyPublicKey()) })
+    const init = await post('send/init', { scriptVersion: 2, invoice: r.invoice, userPubkey: hex.encode(await payer.xOnlyPublicKey()) })
     expect(init.status).toBe(400)
     expect(init.body.error).toBe('this invoice is no longer payable (funded)')
     // ...and the outside payment completes over Lightning as before

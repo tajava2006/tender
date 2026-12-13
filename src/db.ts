@@ -499,6 +499,14 @@ const MIGRATIONS: readonly Migration[] = [
     // before, and on receives (1:1).
     sql: `ALTER TABLE atomic_swaps ADD COLUMN fee INTEGER;`,
   },
+  {
+    version: 9,
+    description: "an atomic swap's hashlock version (arkswap-core ScriptVersion)",
+    // 1 = HASH160 only, every row before this; new swaps use the current
+    // version (F44: OP_SIZE 32 first). The script is rebuilt from the row, so
+    // the row keeps the version it was created with.
+    sql: `ALTER TABLE atomic_swaps ADD COLUMN script_version INTEGER NOT NULL DEFAULT 1;`,
+  },
 ]
 
 /**

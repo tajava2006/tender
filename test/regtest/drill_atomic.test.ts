@@ -129,6 +129,7 @@ describe.skipIf(!ARKD || !ARKSWAPD)('atomic drills (bridge client × arkswapd) o
     const funder = hex.decode(st.boltzPubkey)
     const claimer = await bridge.xOnlyPublicKey()
     const script = new AtomicVtxoScript({
+      version: 2,
       funder,
       claimer,
       server,
@@ -194,13 +195,14 @@ describe.skipIf(!ARKD || !ARKSWAPD)('atomic drills (bridge client × arkswapd) o
     arkFund((await funder.receiveAddress()).encode(), 2000)
     const coin = await waitFor('funder coin', async () => (await funder.ownVtxos())[0]) // 1: funder funded
     const inv = peer('addinvoice', '--amt', '21')
-    const init = await postJson('/v1/swap/send/init', { invoice: inv.payment_request, userPubkey: hex.encode(await funder.xOnlyPublicKey()) })
+    const init = await postJson('/v1/swap/send/init', { scriptVersion: 2, invoice: inv.payment_request, userPubkey: hex.encode(await funder.xOnlyPublicKey()) })
     expect(init.status).toBe(200) // 2: init ok
     const i = init.body
     const info = await funder.getInfo()
     const server = await funder.serverXOnly()
     const unroll = await funder.serverUnroll()
     const script = new AtomicVtxoScript({
+      version: 2,
       funder: await funder.xOnlyPublicKey(),
       claimer: hex.decode(i.boltzPubkey),
       server,

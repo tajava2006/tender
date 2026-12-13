@@ -32,7 +32,7 @@ import { postJson, getJson } from './http'
 import { captureVtxo, expirySec, vtxoStatus } from '../exit/proof_sync'
 import { gcOrphanProofs, removeVtxo } from '../exit/vault'
 import { findExitOp, shouldRetrySwapExit } from '../exit/ops'
-import { confirmSpent, hrp, timelockType, toXOnly } from 'arkswap-core'
+import { confirmSpent, hrp, SCRIPT_VERSION, timelockType, toXOnly } from 'arkswap-core'
 import type { NotifyFn } from '../nostr/notifier'
 
 // Bridge side of the atomic sub-dust RECEIVE (LN→ARK). The bridge is the CLAIMER
@@ -137,15 +137,22 @@ export async function issueAtomicReceive(
   const H = sha256(preimage)
   const userXOnly = toXOnly(await deps.identity.xOnlyPublicKey())
 
-  const init = await postJson<{ swapId: string; invoice: string; script?: 'vhtlc' | 'atomic4' }>(
+  const init = await postJson<{ swapId: string; invoice: string; script?: 'vhtlc' | 'atomic4'; scriptVersion?: number }>(
     `${deps.arkswapdUrl}/v1/swap/receive/init`,
     {
       amount: amountSats,
       paymentHash: hex.encode(H),
       userPubkey: hex.encode(userXOnly),
+      scriptVersion: SCRIPT_VERSION,
       ...(descriptionHash ? { descriptionHash } : description ? { description } : {}),
     },
   )
+
+  // An arkswapd that ignores scriptVersion would fund the older script, which
+  // we would then refuse to claim: the payer's HTLC would sit until it timed out.
+  if (init.scriptVersion !== SCRIPT_VERSION) {
+    throw new Error(`arkswapd uses swap script version ${init.scriptVersion ?? 1}, this wallet ${SCRIPT_VERSION} — not issuing the invoice`)
+  }
 
   // F32: an invoice we would never claim is not handed out.
   if (amountSats >= FOUR_LEAF_RECEIVE_LIMIT_SATS && init.script !== 'vhtlc') {
@@ -167,6 +174,7 @@ export async function issueAtomicReceive(
     refundLocktime: 0,
     invoice: init.invoice,
     preimage: hex.encode(preimage),
+    scriptVersion: SCRIPT_VERSION,
   })
 
   return { swapId: init.swapId, invoice: init.invoice, paymentHash: hex.encode(H), preimage: hex.encode(preimage) }
@@ -189,6 +197,8 @@ interface ReceiveStatus {
   boltzScriptDelay?: string
   /** 'vhtlc' (a ≥ dust): claim through the VHTLC claim leaf, no presig. Absent = 4-leaf. */
   script?: 'vhtlc' | 'atomic4'
+  /** The hashlock version arkswapd built the script with; absent on an arkswapd that predates them (= 1). */
+  scriptVersion?: number
   vhtlc?: VhtlcDelays
 }
 
@@ -258,6 +268,7 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
         server,
         paymentHash: hex.decode(swap.paymentHash),
         timeouts: { refundLocktime: status.refundLocktime, ...status.vhtlc! },
+        version: swap.scriptVersion,
       })
     : new AtomicVtxoScript({
         funder: peerXOnly,
@@ -266,6 +277,7 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
         paymentHash: hex.decode(swap.paymentHash),
         refundLocktime: BigInt(status.refundLocktime),
         exitDelay: d,
+        version: swap.scriptVersion,
       })
 
   const [txid, voutStr] = status.fundingOutpoint.split(':')
@@ -308,6 +320,13 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
     : await indexer.getVtxos({ scripts: [sharedPk], spendableOnly: true })
   const v = vtxos.find((x) => x.txid === txid && x.vout === Number(voutStr))
   if (!v) throw new Error(`shared vtxo ${status.fundingOutpoint} not found`)
+  // Read by outpoint, so nothing yet says the coin there is locked to the
+  // script we will reveal the preimage to: a claim on any other script fails,
+  // with the preimage already handed out.
+  if (v.script.toLowerCase() !== sharedPk) {
+    console.warn(`atomic receive ${swapId}: ${status.fundingOutpoint} is not locked to the swap's script (version ${swap.scriptVersion}) — not claiming`)
+    return false
+  }
 
   const shared: SharedVtxo = { txid, vout: Number(voutStr), value: v.value, script }
   const netHrp = hrp(info.network)

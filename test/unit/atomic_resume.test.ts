@@ -46,6 +46,7 @@ const makeDeps = (): AtomicSendDeps => ({ ...deps, db })
 
 function plantSend(id: string, state: 'funded' | 'ln_inflight' | 'refund_wait', refundLocktime: number): void {
   repo.create({
+    scriptVersion: 2,
     id,
     direction: SwapDirection.Send,
     paymentHash: id.padEnd(64, '0'),
@@ -248,6 +249,7 @@ describe('resumeAtomicSends', () => {
 
   test('receive rows and terminal rows are never touched', async () => {
     repo.create({
+      scriptVersion: 2,
       id: 'r-1',
       direction: SwapDirection.Receive,
       paymentHash: 'f1'.repeat(32),
@@ -305,6 +307,7 @@ describe('resumeAtomicSends', () => {
 
   test('F19: in-flight init row is untouched — no recovery attempt, no status poll', async () => {
     repo.create({
+      scriptVersion: 2,
       id: 's-live',
       direction: SwapDirection.Send,
       paymentHash: 'aa'.repeat(32),
@@ -336,6 +339,7 @@ describe('resumeAtomicSends', () => {
     // crash orphan (send died, finally released the id) must keep being
     // recovered. The stubbed ark is down, so the attempt surfaces as failed.
     repo.create({
+      scriptVersion: 2,
       id: 's-orphan',
       direction: SwapDirection.Send,
       paymentHash: 'bb'.repeat(32),
@@ -457,6 +461,7 @@ describe('resumeAtomicSends', () => {
      * really stores; a fixture in seconds silently "passes" a broken sweep. */
     const plantInit = (id: string, ageMinutes: number): void => {
       repo.create({
+        scriptVersion: 2,
         id,
         direction: SwapDirection.Send,
         // must be real hex: classifyUnfundedInit decodes it to rebuild the script

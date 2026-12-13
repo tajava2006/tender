@@ -35,7 +35,7 @@ import {
   type SwapScript,
   type VhtlcDelays,
 } from './index'
-import { maxSendFeeSats } from 'arkswap-core'
+import { maxSendFeeSats, SCRIPT_VERSION } from 'arkswap-core'
 import { postJson } from './http'
 import { confirmSpent as confirmClaimSpent, hrp, timelockType, toXOnly } from 'arkswap-core'
 import { captureVtxo, expirySec, vtxoStatus } from '../exit/proof_sync'
@@ -112,6 +112,8 @@ interface InitResponse {
   vtxoMin: number
   /** 'vhtlc' (dust+, PROTOCOL.md): fund the VHTLC built from `vhtlc` + refundLocktime, no presig. Absent = 4-leaf. */
   script?: 'vhtlc' | 'atomic4'
+  /** The hashlock version arkswapd built its script with; absent on an arkswapd that predates them (= 1). */
+  scriptVersion?: number
   vhtlc?: VhtlcDelays
 }
 
@@ -136,6 +138,7 @@ function sendScriptForRow(swap: AtomicSwapRow, userXOnly: Uint8Array, serverXOnl
       server: serverXOnly,
       paymentHash: hex.decode(swap.paymentHash),
       timeouts: { refundLocktime: swap.refundLocktime, ...swap.vhtlc },
+      version: swap.scriptVersion,
     })
   }
   return new AtomicVtxoScript({
@@ -145,6 +148,7 @@ function sendScriptForRow(swap: AtomicSwapRow, userXOnly: Uint8Array, serverXOnl
     paymentHash: hex.decode(swap.paymentHash),
     refundLocktime: BigInt(swap.refundLocktime),
     exitDelay: BigInt(swap.exitDelay!),
+    version: swap.scriptVersion,
   })
 }
 
@@ -204,7 +208,13 @@ export async function atomicSend(
   const init = await postJson<InitResponse>(`${deps.arkswapdUrl}/v1/swap/send/init`, {
     invoice,
     userPubkey: hex.encode(userXOnly),
+    scriptVersion: SCRIPT_VERSION,
   })
+  // An arkswapd that ignores scriptVersion builds the older script: funding
+  // ours would lock the coins where it never looks, until T.
+  if (init.scriptVersion !== SCRIPT_VERSION) {
+    throw new Error(`arkswapd uses swap script version ${init.scriptVersion ?? 1}, this wallet ${SCRIPT_VERSION}: nothing was funded`)
+  }
   const peerXOnly = toXOnly(hex.decode(init.boltzPubkey))
   const T = BigInt(init.refundLocktime)
   const d = BigInt(init.exitDelay)
@@ -240,6 +250,7 @@ export async function atomicSend(
         server: serverXOnly,
         paymentHash: H,
         timeouts: { refundLocktime: init.refundLocktime, ...vhtlc },
+        version: SCRIPT_VERSION,
       })
     : new AtomicVtxoScript({
         funder: userXOnly,
@@ -248,6 +259,7 @@ export async function atomicSend(
         paymentHash: H,
         refundLocktime: T,
         exitDelay: d,
+        version: SCRIPT_VERSION,
       })
 
   // 3. fund the shared vtxo with our own vtxos spent WHOLE (same selection the
@@ -321,6 +333,7 @@ export async function atomicSend(
       vhtlc,
       // So a settle from this row alone (the crash window) books a + fee too.
       fee,
+      scriptVersion: SCRIPT_VERSION,
     })
 
     // The 4-leaf takes the coins whole (its split returns the change); the

@@ -86,6 +86,7 @@ describe.skipIf(!ARKD || !REGTEST_DIR || !blockMode)('atomic shared vtxo: funder
 
     const server = hex.decode(info.signerPubkey).subarray(1)
     script = new AtomicVtxoScript({
+      version: 2,
       funder: (await identity.xOnlyPublicKey()).subarray(-32),
       claimer: (await claimer.xOnlyPublicKey()).subarray(-32),
       server,

@@ -91,9 +91,13 @@ export function stubArkswapdReceive(arkswapdUrl: string, invoice?: string): { bo
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>
     bodies.push(body)
     const inv = invoice ?? invoiceWithHash(String(body.paymentHash))
-    // like arkswapd: the VHTLC from dust up (the bridge refuses a 4-leaf there)
+    // like arkswapd: the VHTLC from dust up (the bridge refuses a 4-leaf there),
+    // on the script version the wallet asked for
     const script = Number(body.amount) >= 330 ? 'vhtlc' : 'atomic4'
-    return new Response(JSON.stringify({ swapId: `swap-${bodies.length}`, invoice: inv, script }), { status: 201, headers: { 'content-type': 'application/json' } })
+    return new Response(JSON.stringify({ swapId: `swap-${bodies.length}`, invoice: inv, script, scriptVersion: body.scriptVersion }), {
+      status: 201,
+      headers: { 'content-type': 'application/json' },
+    })
   }) as unknown as typeof fetch
   return { bodies }
 }

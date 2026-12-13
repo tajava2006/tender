@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { randomBytes } from 'node:crypto'
 import { checkSendOffer, policyFor, receivePreimageHorizon, receiveTimeouts, sendFundingMinLifeSecs } from 'arkswap-core'
+import { ReceiveService } from '../../packages/arkswapd/api/receive.ts'
 import { SendService } from '../../packages/arkswapd/api/send.ts'
 import { SwapLocks } from '../../packages/arkswapd/api/http_error.ts'
 import type { SwapKnobs } from '../../packages/arkswapd/config.ts'
@@ -52,6 +53,7 @@ function setup(amount: number) {
   const issued = nowSecs()
   const t = amount >= 330 ? receiveTimeouts(policy, issued, knobs.receiveWindowSecs) : undefined
   store.create({
+    scriptVersion: 2,
     id: 'r',
     direction: 'receive',
     paymentHash: H,
@@ -68,7 +70,7 @@ describe('/send/init for one of our own invoices', () => {
   test('T lies past the receive preimage horizon (+ pay margin), with no route asked', async () => {
     const { send, store, routed } = setup(1234)
     const r = store.get('r')!
-    const offer = await send.init({ invoice: INVOICE.toUpperCase(), userPubkey: 'aa'.repeat(32) })
+    const offer = await send.init({ invoice: INVOICE.toUpperCase(), userPubkey: 'aa'.repeat(32), scriptVersion: 2 })
     const horizon = receivePreimageHorizon(policy, { refundLocktime: r.refundLocktime, refundNoReceiverDelaySecs: r.vhtlc!.refundNoReceiverDelaySecs })
     expect(offer.refundLocktime - (horizon + knobs.payMarginSecs)).toBeGreaterThanOrEqual(0)
     expect(offer.refundLocktime - (horizon + knobs.payMarginSecs)).toBeLessThanOrEqual(2)
@@ -89,7 +91,7 @@ describe('/send/init for one of our own invoices', () => {
 
   test('a sub-dust receive (4-leaf) needs only its T refund to land: a much shorter T', async () => {
     const { send, store } = setup(21)
-    const offer = await send.init({ invoice: INVOICE, userPubkey: 'aa'.repeat(32) })
+    const offer = await send.init({ invoice: INVOICE, userPubkey: 'aa'.repeat(32), scriptVersion: 2 })
     const expected = store.get('r')!.refundLocktime + policy.mtpLagSecs + policy.detectBlocks * policy.slowBlockSecs + knobs.payMarginSecs
     expect(offer.refundLocktime - expected).toBeGreaterThanOrEqual(0)
     expect(offer.refundLocktime - expected).toBeLessThanOrEqual(2)
@@ -98,19 +100,19 @@ describe('/send/init for one of our own invoices', () => {
 
   test('the same hash under a different invoice is an outside payment, routed as before', async () => {
     const { send, routed } = setup(1234)
-    await send.init({ invoice: 'lnbc12340n1someoneelse', userPubkey: 'aa'.repeat(32) })
+    await send.init({ invoice: 'lnbc12340n1someoneelse', userPubkey: 'aa'.repeat(32), scriptVersion: 2 })
     expect(routed).toContain('queryRoutes')
   })
 
   test('an invoice already being paid, or no longer open, is refused before anything is funded', async () => {
     const a = setup(1234)
     a.store.markInternal('r', 'earlier')
-    expect(await a.send.init({ invoice: INVOICE, userPubkey: 'aa'.repeat(32) }).catch((e: Error) => e.message)).toBe(
+    expect(await a.send.init({ invoice: INVOICE, userPubkey: 'aa'.repeat(32), scriptVersion: 2 }).catch((e: Error) => e.message)).toBe(
       'this invoice is no longer payable (being paid)',
     )
     const b = setup(1234)
     b.store.transition('r', 'invoice_issued', 'failed')
-    expect(await b.send.init({ invoice: INVOICE, userPubkey: 'aa'.repeat(32) }).catch((e: Error) => e.message)).toBe(
+    expect(await b.send.init({ invoice: INVOICE, userPubkey: 'aa'.repeat(32), scriptVersion: 2 }).catch((e: Error) => e.message)).toBe(
       'this invoice is no longer payable (failed)',
     )
     expect(b.store.getByPaymentHash(H, 'send')).toBeUndefined()
@@ -124,5 +126,40 @@ describe('/send/init for one of our own invoices', () => {
     expect(internalWindow(21_600)).toBe(328_816) // 91.34 h, today
     expect(internalWindow(38_384)).toBeLessThanOrEqual(MAX_ACCEPTED_SEND_WINDOW_SECS)
     expect(internalWindow(38_385)).toBeGreaterThan(MAX_ACCEPTED_SEND_WINDOW_SECS)
+  })
+})
+
+// A wallet builds the script itself and checks ours against it; one on an
+// older hashlock would never match, so it is told to update before anything
+// is minted or funded.
+describe('script version on init', () => {
+  test('a send without the current version is refused, and no row is made', async () => {
+    for (const [scriptVersion, why] of [
+      [undefined, 'update the wallet'],
+      [1, 'update the wallet'],
+      ['2', 'invalid parameter: scriptVersion'],
+    ] as const) {
+      const { send, store } = setup(1234)
+      const err = await send.init({ invoice: 'lnbc12340n1someoneelse', userPubkey: 'aa'.repeat(32), scriptVersion }).catch((e: Error) => e.message)
+      expect(err).toContain(why)
+      expect(store.getByPaymentHash(H, 'send')).toBeUndefined()
+    }
+  })
+
+  test('a send on the current version gets it back, and the row keeps it', async () => {
+    const { send, store } = setup(1234)
+    const offer = await send.init({ invoice: 'lnbc12340n1someoneelse', userPubkey: 'aa'.repeat(32), scriptVersion: 2 })
+    expect(offer.scriptVersion).toBe(2)
+    expect(store.getByPaymentHash(H, 'send')!.scriptVersion).toBe(2)
+  })
+
+  test('a receive without the current version is refused before anything else', async () => {
+    const receive = new ReceiveService({} as never) // nothing reached: no signer, store or LND
+    for (const scriptVersion of [undefined, 1]) {
+      const err = await receive
+        .init({ amount: 1000, paymentHash: 'ab'.repeat(32), userPubkey: 'cc'.repeat(32), scriptVersion })
+        .catch((e: Error) => e.message)
+      expect(err).toContain('update the wallet')
+    }
   })
 })

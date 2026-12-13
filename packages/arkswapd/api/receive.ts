@@ -29,7 +29,7 @@ import { hrpOf, type ArkSigner } from '../ark/signer.ts'
 import type { LndClient } from '../lnd/client.ts'
 import type { Logger } from '../log.ts'
 import { DuplicatePaymentHash, type SwapRow, type SwapStore } from '../store.ts'
-import { badRequest, HttpError, validateArgs, xOnlyHex, type SwapLocks } from './http_error.ts'
+import { badRequest, HttpError, requireScriptVersion, validateArgs, xOnlyHex, type SwapLocks } from './http_error.ts'
 import { FloatLock } from '../float.ts'
 
 // Atomic RECEIVE (LN → ARK), server side — every bridge receive, sub-dust or
@@ -160,7 +160,9 @@ export class ReceiveService {
       { name: 'userPubkey', type: 'string' },
       { name: 'descriptionHash', type: 'string', optional: true },
       { name: 'description', type: 'string', optional: true },
+      { name: 'scriptVersion', type: 'number', optional: true },
     ])
+    const scriptVersion = requireScriptVersion(args.scriptVersion)
     const a = args.amount as number
     const paymentHash = String(args.paymentHash).toLowerCase()
     if (!/^[0-9a-f]{64}$/.test(paymentHash)) throw badRequest('invalid parameter: paymentHash')
@@ -179,8 +181,8 @@ export class ReceiveService {
     // unpaid returns that invoice instead of minting a second one.
     const prior = store.getByPaymentHash(paymentHash, 'receive')
     if (prior) {
-      if (prior.state === 'invoice_issued' && prior.invoice && !prior.internalSend) {
-        return { swapId: prior.id, invoice: prior.invoice, script: prior.vhtlc ? 'vhtlc' : 'atomic4' }
+      if (prior.state === 'invoice_issued' && prior.invoice && !prior.internalSend && prior.scriptVersion === scriptVersion) {
+        return { swapId: prior.id, invoice: prior.invoice, script: prior.vhtlc ? 'vhtlc' : 'atomic4', scriptVersion }
       }
       throw badRequest(`payment hash already has an atomic swap (${prior.state})`)
     }
@@ -223,6 +225,7 @@ export class ReceiveService {
         userPubkey,
         selfDelay: info.unilateralExitDelay,
         invoice,
+        scriptVersion,
         vhtlc: t && {
           claimDelaySecs: t.claimDelaySecs,
           refundDelaySecs: t.refundDelaySecs,
@@ -235,7 +238,7 @@ export class ReceiveService {
     }
     this.d.emit(id, 'invoice_issued')
     this.watch(id, paymentHash, window)
-    return { swapId: id, invoice, script: t ? 'vhtlc' : 'atomic4' }
+    return { swapId: id, invoice, script: t ? 'vhtlc' : 'atomic4', scriptVersion }
   }
 
   /**
@@ -406,6 +409,7 @@ export class ReceiveService {
         server,
         paymentHash: hex.decode(swap.paymentHash),
         timeouts: { refundLocktime: swap.refundLocktime, ...swap.vhtlc },
+        version: swap.scriptVersion,
       })
     }
     return new AtomicVtxoScript({
@@ -415,6 +419,7 @@ export class ReceiveService {
       paymentHash: hex.decode(swap.paymentHash),
       refundLocktime: BigInt(swap.refundLocktime),
       exitDelay: swap.selfDelay!,
+      version: swap.scriptVersion,
     })
   }
 
@@ -576,6 +581,7 @@ export class ReceiveService {
       // now that the key is ours alone.
       boltzScriptDelay: delay,
       script: swap.vhtlc ? 'vhtlc' : 'atomic4',
+      scriptVersion: swap.scriptVersion,
       ...(swap.vhtlc ? { vhtlc: swap.vhtlc } : {}),
     }
   }

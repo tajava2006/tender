@@ -48,8 +48,8 @@ function setup(opts: { real?: InvoiceState; waitMs?: number; floatEmpty?: boolea
   }
   const lightning = new InternalLightning({ lnd, store, fund, log: createLogger('error'), waitMs: opts.waitMs ?? 2_000 })
   const base = { amount: 1234, refundLocktime: 1_900_000_000, userPubkey: 'aa'.repeat(32), paymentHash: H }
-  store.create({ ...base, id: 'r', direction: 'receive', invoice: INVOICE })
-  store.create({ ...base, id: 's', direction: 'send', invoice: INVOICE.toUpperCase() })
+  store.create({ scriptVersion: 2, ...base, id: 'r', direction: 'receive', invoice: INVOICE })
+  store.create({ scriptVersion: 2, ...base, id: 's', direction: 'send', invoice: INVOICE.toUpperCase() })
   store.transition('s', 'init', 'funded')
   store.transition('s', 'funded', 'ln_inflight')
   /** The receiver's claim, as ReceiveService.settleWith runs it. */

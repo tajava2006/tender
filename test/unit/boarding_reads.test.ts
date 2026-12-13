@@ -70,6 +70,9 @@ describe('tolerateBoardingReads', () => {
         getBoardingUtxos: down,
         getSelectableBoardingUtxoGroups: down,
         _pendingSpendOutpoints: new Set<string>(),
+        // SDK 0.5.22 also drops deposits a delegated executor watches; that
+        // read is the local contract store, not the chain.
+        liveDelegatedBoardingTrees: async () => new Set<string>(),
       })
       tolerateBoardingReads(w, { log: () => {} })
       return w

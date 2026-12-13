@@ -82,6 +82,7 @@ describe('arkswapd push channel', () => {
     const tmp = openTempDb()
     const db = tmp.db
     new SqliteAtomicSwapRepository(db).create({
+      scriptVersion: 2,
       id: 'bridge-swap',
       direction: SwapDirection.Send,
       paymentHash: 'ab'.repeat(32),

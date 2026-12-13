@@ -25,6 +25,7 @@ describe('reconcileAtomicSendRows', () => {
   }
   const atomicSend = (state: AtomicSwapState, fee?: number) =>
     new SqliteAtomicSwapRepository(temp.db).create({
+      scriptVersion: 2,
       id: 'atomic-send-1',
       direction: SwapDirection.Send,
       paymentHash: 'ff'.repeat(32),

@@ -36,6 +36,7 @@ beforeAll(async () => {
   sXOnly = await server.xOnlyPublicKey()
 
   script = new AtomicVtxoScript({
+    version: 2,
     funder: fXOnly,
     claimer: cXOnly,
     server: sXOnly,

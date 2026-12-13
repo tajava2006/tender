@@ -190,6 +190,7 @@ describe('sendClinkAck (the single receipt funnel)', () => {
   function plantReceive(db: import('../../src/db').Db, state: 'funded' | 'settled'): void {
     const repo = new SqliteAtomicSwapRepository(db)
     repo.create({
+      scriptVersion: 2,
       id: 'rcv-ack-1',
       direction: SwapDirection.Receive,
       paymentHash: HASH,

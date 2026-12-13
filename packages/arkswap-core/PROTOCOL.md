@@ -24,10 +24,33 @@ how it got here (the Boltz fork, the 4-leaf epic, F32) is in
   the VHTLC when `a + fee ≥ dust`, a receive when `a ≥ dust`. Below that, the
   4-leaf script — a VHTLC output below dust can't exist.
 
+## The hashlock and script versions
+
+Every claim leaf, in both scripts, is the same lock on P:
+`OP_SIZE 32 OP_EQUALVERIFY OP_HASH160 <ripemd160(H)> OP_EQUAL`. HASH160(P) =
+ripemd160(sha256(P)) = ripemd160(H), so the P that settles the invoice opens
+it. The size check is there because Lightning settles an HTLC only with a
+32-byte preimage (BOLT #2 `update_fulfill_htlc`): a lock that took any length
+would let a claim spend the swap output with a secret the hold invoice can
+never be settled with. The lock must accept exactly what Lightning accepts.
+
+That lock is **script version 2**. Version 1 is the same without the size
+check, and swaps made before versions keep it. The version is part of the
+swap: `init` carries the client's `scriptVersion`, arkswapd opens a swap only
+on the current one (an older wallet is told to update before anything is
+minted or funded) and echoes it, and each side stores it on the swap row and
+rebuilds that swap's scripts with it. The bridge acts on the echo — no echo,
+no funding (send) and no invoice (receive) — and before P leaves on a receive
+it checks that the coin arkswapd names is locked to the script it built.
+
 ## The VHTLC (dust and above)
 
-The SDK's standard 6-leaf VHTLC (`buildVhtlc`), with these roles in our code
-(`roleLeaves`, `swap_script.ts`):
+The 6-leaf VHTLC (`VhtlcScript`, `buildVhtlc`). It was the SDK's until 0.5.22
+dropped it for a script whose extra leaves let the Ark operator spend alone,
+so it lives in `src/vhtlc_script.ts` now, built from the SDK's tapscript
+pieces in the SDK's leaf order: version 1 is byte-for-byte the SDK's
+`VHTLC.Script`, version 2 its `VHTLC.ScriptV2` (both pinned by tests against
+SDK 0.5.11 output). Roles in our code (`roleLeaves`, `swap_script.ts`):
 
 | leaf | spent by | our role name |
 |---|---|---|
@@ -54,8 +77,8 @@ only once its LND says the payment is dead — never on "no answer").
 **Receive.** The bridge makes P and sends H → arkswapd issues a hold invoice
 (final CLTV per R4) → the payer's HTLC is held → arkswapd funds the VHTLC with
 `a` from its float (coins whose batch outlives T by an unroll) → the bridge
-checks it **before P leaves** (`checkReceiveBeforeClaim`: the CSVs, R1, R2,
-C1) and vaults the VHTLC's proofs → claims offchain with P → arkswapd settles
+checks it **before P leaves** (the output is the script it built;
+`checkReceiveBeforeClaim`: the CSVs, R1, R2, C1) and vaults the VHTLC's proofs → claims offchain with P → arkswapd settles
 the HTLC with P. Failing any check, the bridge never claims: no P out, the
 HTLC times out, the payer is refunded.
 
@@ -256,7 +279,9 @@ for the swap's own output:
 | | |
 |---|---|
 | `src/vhtlc.ts` | policy, timeouts, both sides' checks, deadlines, `buildVhtlc` |
-| `src/script.ts`, `src/swap_script.ts` | the 4-leaf script, role leaves over either script |
+| `src/script.ts` | the hashlock (`ScriptVersion`) and the 4-leaf script |
+| `src/vhtlc_script.ts` | the VHTLC script |
+| `src/swap_script.ts` | role leaves over either script |
 | `src/tx.ts`, `src/split.ts`, `src/params.ts` | funding, claim/cancel/refund builders, presigns, the claim split |
 | `src/eligibility.ts`, `src/coin_select.ts`, `src/fees.ts` | which coins may fund, whole-input selection, the send fee |
 | `src/onchain_leaf.ts` | spending a leaf on chain (preimage witness laid out by hand) |

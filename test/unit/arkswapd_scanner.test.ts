@@ -4,6 +4,7 @@ import { createLogger } from '../../packages/arkswapd/log.ts'
 import { SwapStore, type NewSwap } from '../../packages/arkswapd/store.ts'
 
 const row = (id: string, direction: 'send' | 'receive', n: number): NewSwap => ({
+  scriptVersion: 2,
   id,
   direction,
   paymentHash: n.toString(16).padStart(64, '0'),

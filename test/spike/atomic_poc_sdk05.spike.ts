@@ -145,7 +145,7 @@ async function main(): Promise<void> {
   check((await F.wallet.getBalance()).available >= 200000, `F funded (${(await F.wallet.getBalance()).available})`)
 
   const mkScript = (paymentHash: Uint8Array, T: bigint) =>
-    new AtomicVtxoScript({ funder: F.xonly, claimer: C.xonly, server: serverXOnly, paymentHash, refundLocktime: T, exitDelay: d })
+    new AtomicVtxoScript({ version: 2, funder: F.xonly, claimer: C.xonly, server: serverXOnly, paymentHash, refundLocktime: T, exitDelay: d })
   const fullToFunder = (V: number): AtomicOutput[] => [{ script: funderAddr.pkScript, amount: BigInt(V) }]
 
   // ---- (i-A) claim, regular change ----

@@ -120,7 +120,7 @@ Expected, not a bug.
 ### 3b. LN receive of dust+: the VHTLC (F32, 2026-11)
 
 Every LN receive is an atomic receive on arkswapd (D10); from dust up it rides
-the SDK VHTLC with the bridge as receiver. Before the claim shows the preimage,
+the VHTLC with the bridge as receiver. Before the claim shows the preimage,
 `checkReceiveBeforeClaim` holds arkswapd's offer to the timing inequalities
 (R1: an on-chain claim can still beat T; R2: the funding batch outlives an
 unroll; R4: the hold invoice's CLTV outlasts T and arkswapd's refund; C1/R5:

@@ -14,6 +14,7 @@ const send = (n: number, o: Partial<NewSwap> = {}): NewSwap => ({
   amount: 21,
   refundLocktime: 1_900_000_000,
   userPubkey: 'aa'.repeat(32),
+  scriptVersion: 2,
   ...o,
 })
 const receive = (n: number): NewSwap => ({ ...send(n), id: `r${n}`, direction: 'receive', invoice: 'lnbcrt1…' })
@@ -128,10 +129,12 @@ describe('SwapStore', () => {
       vhtlc: { claimDelaySecs: 86_016, refundDelaySecs: 389_120, refundNoReceiverDelaySecs: 389_120 },
       onchain: { stage: 'done' },
       internalSend: null,
+      // made before script versions: rebuilt as version 1
+      scriptVersion: 1,
       createdAt: 10,
       updatedAt: 20,
     })
-    expect(store.get('r2')).toMatchObject({ direction: 'receive', state: 'invoice_issued', invoice: 'lnbc2…', vhtlc: null })
+    expect(store.get('r2')).toMatchObject({ direction: 'receive', state: 'invoice_issued', invoice: 'lnbc2…', vhtlc: null, scriptVersion: 1 })
     store.create({ ...receive(1), id: 'r1' })
     expect(() => store.create({ ...send(1), id: 'other' })).toThrow(DuplicatePaymentHash)
     expect(store.list('receive', ['invoice_issued']).map((s) => s.id)).toEqual(['r2', 'r1'])

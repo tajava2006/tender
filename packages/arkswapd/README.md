@@ -8,7 +8,7 @@ when it only did sub-dust). The protocol it speaks lives in
 [`packages/arkswap-core`](../arkswap-core) — the same code the bridge imports,
 so the two ends cannot drift. Two scripts, picked by amount (`usesVhtlc`):
 
-- **dust and above: the SDK's VHTLC** (`packages/arkswap-core/PROTOCOL.md`).
+- **dust and above: the VHTLC** (`packages/arkswap-core/PROTOCOL.md`).
   Both sides have a unilateral leaf — the receiver claims on chain with the
   preimage after d_c, the sender takes it back alone after d_s > d_c — so
   neither side can keep both the payment and the coin, and an operator that
@@ -68,11 +68,14 @@ here and waits for its refund.
 ## Send API (ARK → LN)
 
 The request and response shapes are the Boltz fork's. Errors come back as
-`{ error }`, 400 unless noted.
+`{ error }`, 400 unless noted. Both inits take the client's `scriptVersion`
+(the swap scripts' hashlock version, arkswap-core `PROTOCOL.md`): a swap opens
+only on the current one, which the answer and the status echo, and any other is
+refused with "update the wallet" before anything is minted or funded.
 
 | endpoint | does |
 |---|---|
-| `POST /v1/swap/send/init` `{invoice, userPubkey}` | `{swapId, boltzPubkey, refundLocktime, exitDelay, boltzScriptDelay, feeSats, dust, vtxoMin, script, vhtlc?}`. `script` is `vhtlc` (dust+) or `4leaf`; a VHTLC comes with its three CSV delays. T is sized from a route measurement, capped by `sendWindowSecs` — except for one of our own receive invoices (below). Calling it again for an unfunded invoice returns the same swap. An own invoice that is no longer payable (paid, being paid, expired) is refused here, before anything is funded |
+| `POST /v1/swap/send/init` `{invoice, userPubkey, scriptVersion}` | `{swapId, boltzPubkey, refundLocktime, exitDelay, boltzScriptDelay, feeSats, dust, vtxoMin, script, scriptVersion, vhtlc?}`. `script` is `vhtlc` (dust+) or `4leaf`; a VHTLC comes with its three CSV delays. T is sized from a route measurement, capped by `sendWindowSecs` — except for one of our own receive invoices (below). Calling it again for an unfunded invoice returns the same swap. An own invoice that is no longer payable (paid, being paid, expired) is refused here, before anything is funded |
 | `POST …/send/fund` `{swapId, presigs?, fundingOutpoint?}` | Finds the funding through arkd's indexer, verifies it (and the presigs — a VHTLC has none), pays, then claims. Returns `{status:'claimed', preimage, claimTxid}` or `{status:'failed', error}` |
 | `POST …/send/cancel` `{swapId, fundingOutpoint, outputs, presigs}` | Co-signs the funder's unwind, only when the cancel gate says the payment is dead. Otherwise `{status:'refused', error}` |
 | `GET …/send/status?swapId=` | `{state, preimage?}` |
@@ -97,7 +100,7 @@ Where this differs from the fork:
 
 | endpoint | does |
 |---|---|
-| `POST …/receive/init` `{amount, paymentHash, userPubkey, descriptionHash?, description?}` | `{swapId, invoice}`: a hold invoice for any positive amount (D10). `description` is the memo, refused beside `descriptionHash` (BOLT11 carries one or the other). 503 when the float cannot fund the amount right now. Final CLTV is `⌈receiveWindow / blockTime⌉ + 18`, so the held HTLC outlives T (F10). The same hash returns the same invoice while it is unpaid (F17) |
+| `POST …/receive/init` `{amount, paymentHash, userPubkey, scriptVersion, descriptionHash?, description?}` | `{swapId, invoice, script, scriptVersion}`: a hold invoice for any positive amount (D10). `description` is the memo, refused beside `descriptionHash` (BOLT11 carries one or the other). 503 when the float cannot fund the amount right now. Final CLTV is `⌈receiveWindow / blockTime⌉ + 18`, so the held HTLC outlives T (F10). The same hash returns the same invoice while it is unpaid (F17) |
 | `GET …/receive/status?swapId=` | `{state, fundingOutpoint?, presigs?, boltzPubkey, refundLocktime, exitDelay, boltzScriptDelay}`, which is what the receiver needs to verify and claim |
 | `POST …/receive/settle` `{swapId, preimage}` | `{settled: true}`. Settling again is idempotent (F12) |
 

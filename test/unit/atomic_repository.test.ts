@@ -9,7 +9,7 @@ import {
 } from '../../src/atomic/repository'
 
 function newSend(id: string, paymentHash: string): NewAtomicSwap {
-  return { id, direction: SwapDirection.Send, paymentHash, state: 'init', amount: 21, refundLocktime: 1_000_000 }
+  return { id, direction: SwapDirection.Send, paymentHash, state: 'init', amount: 21, refundLocktime: 1_000_000, scriptVersion: 2 }
 }
 function newReceive(id: string, paymentHash: string): NewAtomicSwap {
   return {
@@ -21,6 +21,7 @@ function newReceive(id: string, paymentHash: string): NewAtomicSwap {
     refundLocktime: 1_000_000,
     preimage: 'ab'.repeat(32),
     invoice: 'lnbc…',
+    scriptVersion: 2,
   }
 }
 

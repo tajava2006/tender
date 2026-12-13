@@ -163,14 +163,15 @@ describe('buildVhtlc', () => {
   const timeouts = receiveTimeouts(p, NOW, 0)
 
   test('locks on HASH160 of the preimage = ripemd160(H), same as the 4-leaf claim', () => {
-    const v = buildVhtlc({ sender: peer, receiver: user, server, paymentHash: H, timeouts })
+    const v = buildVhtlc({ version: 2, sender: peer, receiver: user, server, paymentHash: H, timeouts })
     expect(v.claimScript).toContain(hex.encode(ripemd160(H)))
     expect(v.unilateralClaimScript).toContain(hex.encode(ripemd160(H)))
   })
 
-  test('script bytes pinned — an SDK change to the VHTLC encoding fails here, not on mainnet', () => {
+  test('script bytes pinned — version 1 still builds the address swaps made before version 2 sit at', () => {
     const k = (s: string) => createHash('sha256').update(s).digest()
     const v = buildVhtlc({
+      version: 1,
       sender: k('sender'),
       receiver: k('receiver'),
       server: k('server'),
@@ -181,9 +182,9 @@ describe('buildVhtlc', () => {
   })
 
   test('deterministic, and the roles matter', () => {
-    const a = buildVhtlc({ sender: peer, receiver: user, server, paymentHash: H, timeouts })
-    const b = buildVhtlc({ sender: peer, receiver: user, server, paymentHash: H, timeouts })
-    const swapped = buildVhtlc({ sender: user, receiver: peer, server, paymentHash: H, timeouts })
+    const a = buildVhtlc({ version: 2, sender: peer, receiver: user, server, paymentHash: H, timeouts })
+    const b = buildVhtlc({ version: 2, sender: peer, receiver: user, server, paymentHash: H, timeouts })
+    const swapped = buildVhtlc({ version: 2, sender: user, receiver: peer, server, paymentHash: H, timeouts })
     expect(hex.encode(a.pkScript)).toBe(hex.encode(b.pkScript))
     expect(hex.encode(swapped.pkScript)).not.toBe(hex.encode(a.pkScript))
   })

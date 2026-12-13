@@ -128,9 +128,10 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('S1 on regtest: the funder unro
     const bolt11 = peer('addholdinvoice', hash, '--amt', '5000').payment_request
 
     // the funder's half: init → fund exactly a + fee into the VHTLC
-    const init = await service.init({ invoice: bolt11, userPubkey: hex.encode(await funder.xOnlyPublicKey()) })
+    const init = await service.init({ scriptVersion: 2, invoice: bolt11, userPubkey: hex.encode(await funder.xOnlyPublicKey()) })
     expect(init.script).toBe('vhtlc')
     const script = buildVhtlc({
+      version: 2,
       sender: await funder.xOnlyPublicKey(),
       receiver: hex.decode(init.boltzPubkey),
       server: await funder.serverXOnly(),

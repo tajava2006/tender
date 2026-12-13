@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { hex } from '@scure/base'
-import { CSVMultisigTapscript, DefaultVtxo, VHTLC } from '@arkade-os/sdk'
+import { CSVMultisigTapscript, DefaultVtxo } from '@arkade-os/sdk'
+import { VhtlcScript } from 'arkswap-core'
 import { availableExitPath, csvPathStatuses, exitPathsFor } from '../../src/exit/csv'
 import { AtomicVtxoScript } from '../../src/atomic'
 
@@ -17,7 +18,8 @@ const secs = (value: number) => ({ type: 'seconds' as const, value: BigInt(value
 
 // The solver's claim matures first, the refund that needs the solver next,
 // ours last — the order that broke "first matured leaf".
-const lockup = new VHTLC.Script({
+const lockup = new VhtlcScript({
+  version: 2,
   sender: OURS,
   receiver: SOLVER,
   server: SERVER,
@@ -59,6 +61,7 @@ describe('exit paths we can sign alone (SM-55)', () => {
     const wallet = new DefaultVtxo.Script({ pubKey: OURS, serverPubKey: SERVER, csvTimelock: secs(512) })
     expect(exitPathsFor(hex.encode(wallet.encode()), OURS)).toHaveLength(1)
     const shared = new AtomicVtxoScript({
+      version: 2,
       funder: OURS,
       claimer: SOLVER,
       server: SERVER,
@@ -79,6 +82,7 @@ describe('a receive VHTLC: our claim leaf needs the preimage', () => {
   const H = new Uint8Array(require('node:crypto').createHash('sha256').update(preimage).digest())
   const { buildVhtlc } = require('../../src/atomic') as typeof import('../../src/atomic')
   const receive = buildVhtlc({
+    version: 2,
     sender: SOLVER,
     receiver: OURS,
     server: SERVER,
@@ -102,8 +106,21 @@ describe('a receive VHTLC: our claim leaf needs the preimage', () => {
   test('a wrong preimage unlocks nothing', () => {
     expect(exitPathsFor(tree, OURS, new Uint8Array(32).fill(8))).toEqual([])
   })
+  test('a receive made on script version 1 is claimable with the same preimage', () => {
+    const v1 = buildVhtlc({
+      version: 1,
+      sender: SOLVER,
+      receiver: OURS,
+      server: SERVER,
+      paymentHash: H,
+      timeouts: { refundLocktime: 1_800_000_000, claimDelaySecs: 1024, refundDelaySecs: 2048, refundNoReceiverDelaySecs: 2048 },
+    })
+    const paths = exitPathsFor(hex.encode(v1.encode()), OURS, preimage)
+    expect(paths.map((p) => hex.encode(p.script))).toEqual([v1.unilateralClaimScript])
+  })
   test('as the sender of a send VHTLC, our leaf is the lone refund, preimage or not', () => {
     const send = buildVhtlc({
+      version: 2,
       sender: OURS,
       receiver: SOLVER,
       server: SERVER,

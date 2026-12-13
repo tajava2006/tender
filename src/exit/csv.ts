@@ -47,12 +47,15 @@ export function exitPathsFor(tapTreeHex: string, ourXOnly?: Uint8Array, preimage
   const ours = hex.encode(ourXOnly)
   const alone = (p: ExitPath) => p.params.pubkeys.length === 1 && hex.encode(p.params.pubkeys[0]!) === ours
   // A receive VHTLC's unilateralClaim is ours too — but only with the preimage
-  // its hashlock wants (PROTOCOL.md, on-chain enforcement), which the swap row holds.
-  const hashlock = preimage ? hex.encode(hashlockConditionScript(sha256(preimage))) : undefined
+  // its hashlock wants (PROTOCOL.md, on-chain enforcement), which the swap row
+  // holds. Ours is 32 bytes, so it opens the lock of either ScriptVersion.
+  const hashlocks = preimage
+    ? new Set(([1, 2] as const).map((v) => hex.encode(hashlockConditionScript(sha256(preimage), v))))
+    : undefined
   return exits.filter((p) =>
     CSVMultisigTapscript.is(p)
       ? alone(p)
-      : hashlock !== undefined && alone(p) && hex.encode((p as ConditionCSVMultisigTapscript.Type).params.conditionScript) === hashlock,
+      : hashlocks !== undefined && alone(p) && hashlocks.has(hex.encode((p as ConditionCSVMultisigTapscript.Type).params.conditionScript)),
   )
 }
 

@@ -154,7 +154,7 @@ async function main() {
   faucet(S.address, 100_000)
   await waitUntil(async () => (await U.wallet.getBalance()).available >= 100_000 && (await S.wallet.getBalance()).available >= 100_000, 'faucet')
   const mk = (funder: Uint8Array, claimer: Uint8Array, h: Uint8Array, T: bigint) =>
-    new AtomicVtxoScript({ funder, claimer, server: serverXOnly, paymentHash: h, refundLocktime: T, exitDelay: d })
+    new AtomicVtxoScript({ version: 2, funder, claimer, server: serverXOnly, paymentHash: h, refundLocktime: T, exitDelay: d })
   const all = (addr: ArkAddress, V: number): AtomicOutput[] => [{ script: addr.pkScript, amount: BigInt(V) }]
 
   // ── 1. receive OK ─────────────────────────────────────────────────────────

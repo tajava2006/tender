@@ -79,6 +79,7 @@ describe.skipIf(!ARKD_URL)('arkswapd ArkSigner on regtest', () => {
 
     const user = SingleKey.fromPrivateKey(randomBytes(32))
     const script = new AtomicVtxoScript({
+      version: 2,
       funder: await signer.xOnlyPublicKey(),
       claimer: await user.xOnlyPublicKey(),
       server: await signer.serverXOnly(),

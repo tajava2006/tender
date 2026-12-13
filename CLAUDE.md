@@ -414,11 +414,15 @@ row exists. Logs go to stdout; when running in background pipe to
   classes on a money path. The `overrides` block in package.json is what
   holds the line; `./update-deps.sh` compares each override with what the
   SDK declares and stops on a mismatch. Bump those three by hand only when
-  the SDK bumps its own pins. (`@noble/hashes` 2.0.1 also
-  sits in the tree via nostr-tools — off the ark signing path, left alone.)
+  the SDK bumps its own pins. (`@noble/hashes`: the SDK pins it too since
+  0.5.22 and that copy is the hoisted one, so the ark path has one; nostr-tools
+  keeps its own 2.0.1 nested — off the signing path, left alone. If a bump
+  ever nests a second copy under the SDK, it joins the overrides.)
 - **dust+ swaps ride the VHTLC; only sub-dust trusts the funder.** Since
   F32 (`packages/arkswap-core/PROTOCOL.md`) a swap of dust or more uses the
-  SDK VHTLC — both sides have a unilateral leaf, and both check the other's
+  VHTLC (ours since SDK 0.5.22 dropped it: `vhtlc_script.ts`, versioned
+  with the hashlock — PROTOCOL.md "script versions"; change those bytes only
+  as a new version) — both sides have a unilateral leaf, and both check the other's
   timeouts (`checkSendOffer` / `checkReceiveBeforeClaim` in
   `packages/arkswap-core/src/vhtlc.ts`) before committing. Below dust the 4-leaf script
   stays: its claimer has no unilateral path, so a funder who unrolls

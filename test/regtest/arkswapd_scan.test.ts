@@ -76,7 +76,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd scanner on regtest', 
   const fundedReceive = async (svc: ReceiveService) => {
     const preimage = randomBytes(32).toString('hex')
     const r = { user: SingleKey.fromPrivateKey(randomBytes(32)), preimage, hash: sha256(preimage) }
-    const init = await svc.init({ amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
+    const init = await svc.init({ scriptVersion: 2, amount: 21, paymentHash: r.hash, userPubkey: hex.encode(await r.user.xOnlyPublicKey()) })
     peerPays(init.invoice)
     await waitFor('funded', () => (store.get(init.swapId)?.state === 'funded' ? true : undefined))
     return { ...r, swapId: init.swapId }
@@ -112,6 +112,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd scanner on regtest', 
     const d = swap.selfDelay!
     const t = { type: d >= 512n ? ('seconds' as const) : ('blocks' as const), value: d }
     const script = new AtomicVtxoScript({
+      version: 2,
       funder: await signer.xOnlyPublicKey(),
       claimer: await r.user.xOnlyPublicKey(),
       server,
@@ -224,7 +225,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd scanner on regtest', 
       await fetch(`${base}/init`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ amount: 21, paymentHash: sha256(preimage), userPubkey: hex.encode(await user.xOnlyPublicKey()) }),
+        body: JSON.stringify({ scriptVersion: 2, amount: 21, paymentHash: sha256(preimage), userPubkey: hex.encode(await user.xOnlyPublicKey()) }),
       })
     ).json()) as { swapId: string; invoice: string }
     child.kill('SIGTERM')

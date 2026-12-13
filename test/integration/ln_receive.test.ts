@@ -32,22 +32,35 @@ describe('issueInvoice — atomic receive for every amount', () => {
       const { bodies } = stubArkswapdReceive(ARKSWAPD)
       const issued = await issueInvoice(deps(), { amountSats: amount, description: 'tea' })
       expect(bodies).toHaveLength(1)
-      expect(bodies[0]).toMatchObject({ amount, description: 'tea' })
+      expect(bodies[0]).toMatchObject({ amount, description: 'tea', scriptVersion: 2 })
       expect(bodies[0]!.descriptionHash).toBeUndefined()
       expect(issued.kind).toBe('subdust')
       expect(issued.receivedSats).toBe(amount)
       expect(sha256(issued.preimage)).toBe(issued.paymentHash)
       expect(bodies[0]!.paymentHash).toBe(issued.paymentHash)
       const row = new SqliteAtomicSwapRepository(temp.db).getByPaymentHash(issued.paymentHash)
-      expect(row).toMatchObject({ state: 'invoice_issued', amount, preimage: issued.preimage, invoice: issued.invoice })
+      expect(row).toMatchObject({ state: 'invoice_issued', amount, preimage: issued.preimage, invoice: issued.invoice, scriptVersion: 2 })
     })
   }
+
+  test('an arkswapd on an older script version is refused — no invoice is handed out, no row kept', async () => {
+    for (const scriptVersion of [undefined, 1]) {
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ swapId: `old-${scriptVersion}`, invoice: 'lnbcrt1x', script: 'vhtlc', ...(scriptVersion ? { scriptVersion } : {}) }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })) as unknown as typeof fetch
+      const err = await issueInvoice(deps(), { amountSats: 1_000, description: 'x' }).catch((e) => e)
+      expect(String(err)).toContain('swap script version 1, this wallet 2')
+      expect(new SqliteAtomicSwapRepository(temp.db).get(`old-${scriptVersion}`)).toBeUndefined()
+    }
+  })
 
   test('F32: a 4-leaf offer at 330+ sats is refused — no invoice is handed out, no row kept', async () => {
     for (const [amount, script] of [[330, 'atomic4'], [50_000, undefined]] as const) {
       globalThis.fetch = (async (_url: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body)) as { paymentHash: string }
-        return new Response(JSON.stringify({ swapId: `old-${amount}`, invoice: 'lnbcrt1x', ...(script ? { script } : {}), _h: body.paymentHash }), {
+        return new Response(JSON.stringify({ swapId: `old-${amount}`, invoice: 'lnbcrt1x', scriptVersion: 2, ...(script ? { script } : {}), _h: body.paymentHash }), {
           status: 201,
           headers: { 'content-type': 'application/json' },
         })
