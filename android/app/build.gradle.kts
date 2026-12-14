@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 // The release version comes from the tag (CI passes -PversionName=1.2.3). The
@@ -51,12 +50,10 @@ android {
         }
     }
 
+    // Kotlin's jvmTarget follows targetCompatibility.
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
     }
 }
 
