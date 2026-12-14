@@ -119,6 +119,15 @@ describe('parseConfig — chain backend (PROTOCOL.md, on-chain enforcement)', ()
       url: 'https://mempool.space/api',
     })
   })
+  test('bitcoind wallet: optional, a non-empty name when given', () => {
+    const bitcoind = { url: 'http://172.28.0.1:8332', user: 'u', passwordPath: '/secrets/btc.pass' }
+    expect(parseConfig({ ...minimal(), chain: { bitcoind: { ...bitcoind, wallet: 'arkswapd-fuel' } } }).config.chain).toEqual({
+      kind: 'bitcoind',
+      ...bitcoind,
+      wallet: 'arkswapd-fuel',
+    })
+    expect(problemsOf({ ...minimal(), chain: { bitcoind: { ...bitcoind, wallet: '' } } })).toContain('config.chain.bitcoind.wallet: required non-empty string')
+  })
   test('exactly one backend; no inline password; a real URL', () => {
     expect(problemsOf({ ...minimal(), chain: {} })).toContain('config.chain: exactly one of bitcoind or esplora')
     expect(problemsOf({ ...minimal(), chain: { bitcoind: { url: 'http://x:1', user: 'u', passwordPath: '/p' }, esplora: { url: 'http://y' } } })).toContain(

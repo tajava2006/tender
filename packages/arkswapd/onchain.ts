@@ -62,6 +62,8 @@ export class OnchainExecutor {
   /** Found but not swept yet (maturing) — rechecked every pass without asking arkd again. */
   private ownPending: VirtualCoin[] = []
   private ownQueriedAt = 0
+  /** When ownPending last came back from arkd (0 = not yet). */
+  private ownReadAt = 0
   /** Set when we see an unroll: that is when our change gets dragged out. */
   private ownDirty = true
   private sweepingOwn = false
@@ -76,6 +78,16 @@ export class OnchainExecutor {
 
   stop(): void {
     this.stopped = true
+  }
+
+  /**
+   * Our unrolled coins still to be swept, as the sweep pass last read them —
+   * arkd's answer is the script's whole history, asked every
+   * OWN_UNROLLED_QUERY_MS or after an unroll, so a caller shows this rather
+   * than asking again. Spent ones and ones not worth sweeping are left out.
+   */
+  ownUnrolled(): { coins: VirtualCoin[]; readAt: number } {
+    return { coins: this.ownPending.filter((v) => !this.ownDone.has(`${v.txid}:${v.vout}`)), readAt: this.ownReadAt }
   }
 
   /** One pass: hand every VHTLC swap an unroll has reached to drive(), one task per swap. */
@@ -270,6 +282,7 @@ export class OnchainExecutor {
       this.ownDirty = false
       this.ownQueriedAt = Date.now()
       this.ownPending = (await signer.ownUnrolledVtxos()).filter((v) => !this.ownDone.has(`${v.txid}:${v.vout}`))
+      this.ownReadAt = Date.now()
     }
     const coins = this.ownPending.filter((v) => !this.ownDone.has(`${v.txid}:${v.vout}`))
     if (coins.length === 0) return
