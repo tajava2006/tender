@@ -1,14 +1,14 @@
 # Tender
 
-A self-hosted [NIP-47 Nostr Wallet Connect](https://github.com/nostr-protocol/nips/blob/master/47.md)
-wallet service that gives a nostr client (Amethyst, Damus, Primal,
-Alby, …) Lightning payments without needing to run a Lightning node.
-Clients **send** over NWC (`pay_invoice`); **receiving** is over a
-static [CLINK noffer](RECEIVE_DESIGN.md), not per-client NWC invoices.
-The Lightning side is handled by the Ark server operator's own atomic
-swap service, `arkswapd` (in this repo), against an
-[Ark Protocol](https://arkadeos.com) wallet — both directions, any
-amount down to 1 sat.
+A [NIP-47 Nostr Wallet Connect](https://github.com/nostr-protocol/nips/blob/master/47.md)
+wallet on the [Ark Protocol](https://arkadeos.com) that runs on your Android
+phone or your computer. It gives a nostr client (Amethyst, Damus, Primal, …)
+Lightning without a Lightning node to run or inbound liquidity to manage.
+Clients pay over NWC (`pay_invoice`) and can ask it for invoices
+(`make_invoice`); the wallet also has one fixed receive handle of its own, a
+[CLINK noffer](RECEIVE_DESIGN.md), for anyone to pay. Lightning goes through
+atomic swaps with the Ark server operator's swap service, `arkswapd` (in this
+repo) — both directions, any amount down to 1 sat.
 
 > [!WARNING]
 > **Proof-of-concept — not audited.** This wallet exists to demonstrate
@@ -17,16 +17,34 @@ amount down to 1 sat.
 > a meaningful amount of money in here — use it only for small, everyday
 > spending amounts.
 
-> **Status:** Personal mainnet alpha. Operates against alpha SDKs and
-> live Arkade infrastructure.
+> **Status:** mainnet alpha. The author uses it daily on an Android phone
+> and a desktop, against the author's own Ark server and arkswapd, on alpha
+> SDKs.
 
 ## Who this is for
 
-You want a self-hosted Lightning wallet attached to your nostr
-client (self-custody with real but bounded caveats — see the FAQ),
-you'd rather not run a Lightning node + manage inbound liquidity,
-but you *can* keep a personal machine up 24/7. Main use case:
-zapping.
+You want a Lightning wallet attached to your nostr client, you'd rather
+not run a Lightning node and manage inbound liquidity, and you can leave the
+wallet running — the app on your phone, or a computer that stays on. Main
+use case: zapping. What the wallet can and can't promise about your funds is
+in the in-app FAQ.
+
+### Why it stays running
+
+You can spend whenever you open it, and Ark payments and on-chain deposits
+reach you while it's off. What needs it running:
+
+- **Receiving Lightning.** A payer's invoice request (CLINK) and the swap
+  that follows are answered by the wallet itself; while it's off, Lightning
+  payments to you fail and the payer gets the money back.
+- **NWC.** Your nostr clients' requests (zaps) are answered by it.
+- **Exit proofs.** It keeps copying every coin's proofs into its vault
+  (below) and renews coins before they expire.
+
+On Android the engine runs in a foreground service (the "Wallet engine
+running" notification) and starts again after a reboot once the phone is
+unlocked. Measured on a phone: about 2.3 mAh an hour, some 1.3 % of a
+4,370 mAh battery a day ([APP_DESIGN.md](APP_DESIGN.md) §11).
 
 ## How it works
 
@@ -36,8 +54,8 @@ nostr client  ──┐
                 ▼
        ╔══════════════════════╗      ┌────────────┐
        ║  Tender              ║◄────►│ arkswapd   │  ◄── Lightning
-       ║  (this repo, your    ║      │            │
-       ║   machine, 24/7)     ║      └────────────┘
+       ║  (your phone or      ║      │            │
+       ║   computer, 24/7)    ║      └────────────┘
        ║                      ║      ┌────────────┐
        ║                      ║◄────►│ Ark server │
        ╚══════════════════════╝      └────────────┘
@@ -57,14 +75,24 @@ you either way.
 
 ## Setup
 
-### Prerequisites
+### Android
+
+Install Tender from [zapstore](https://zapstore.dev), or take
+`Tender-X.Y.Z.apk` from this repo's GitHub releases (Android 8 or newer).
+Open it and you're at `/setup`, the same as on a desktop (below): the Ark
+server pair, then paste or generate the key. The wallet lives in the app's
+private storage; the Backup tab downloads it.
+
+### Desktop
+
+#### Prerequisites
 
 - [Bun](https://bun.com/) ≥ 1.3
 - An Ark wallet identity — either paste an existing `nsec1…` at
   `/setup`, or let the bridge generate a fresh one and fund the
   resulting Ark address.
 
-### Install + run
+#### Install + run
 
 ```bash
 bun install
@@ -78,7 +106,8 @@ migrations, and waits for setup. Open
 (pre-filled with the operator's — leave it to use that, or point at your
 own mainnet one), then either paste your
 existing `nsec1…` or click *Generate* to mint a fresh one. The nsec
-is stored in the local sqlite file and never leaves the machine.
+is stored in the local sqlite file and leaves the machine only when you
+export it from the Backup tab.
 
 The server choice is **fresh-start only**: there is no multi-server
 wallet, so it locks once the account exists. To move to a different
@@ -100,9 +129,8 @@ docker port mapping enforcing loopback at the host.)
 
 ### Running in Docker
 
-Use this if you want the bridge inside an existing self-hosted stack
-(e.g. alongside a personal Ark server and arkswapd running in the same
-compose network).
+Use this if you want the bridge inside an existing compose stack (e.g.
+alongside a personal Ark server and arkswapd in the same network).
 
 ```bash
 docker build -t tender .
@@ -262,8 +290,8 @@ onchain fuel address (same nsec, no extra backup), wait out the CSV
 timelock, sweep to a plain address you alone control. A stuck package
 (mempool spike mid-exit) gets a one-button **fee boost** — the CPFP
 child is replaced via RBF at the next-block rate. This is what makes
-the wallet genuinely self-custodial: with Ark, seed alone ≠ recovery —
-you also need the proofs, and the vault keeps them.
+unilateral exit usable: with Ark the seed alone doesn't get your coins
+back on chain — you also need the proofs, and the vault keeps them.
 Design in [`EXIT_DESIGN.md`](EXIT_DESIGN.md); a fully automated
 regtest drill (`regtest-e2e/`) proves the whole path end-to-end.
 
@@ -272,11 +300,15 @@ The web UI surfaces these views:
 | Page | What's there |
 |---|---|
 | `/setup` | First-run identity flow (paste or generate nsec). Shown automatically until an account exists; redirects to `/` once configured. |
-| `/` | Balance, exit readiness (proven vs ASP-claimed VTXOs), the three receive handles (Ark address, CLINK noffer with live relay status, onchain boarding address), active-connection count. Balance refreshes in place over SSE — first visit may briefly show the last cached value before the live one lands. In degraded mode this becomes a red status page with vault readiness + the exit-fuel address. |
+| `/` | Balance, exit readiness (proven vs ASP-claimed VTXOs), the three receive handles (Ark address, CLINK noffer with live relay status, onchain boarding address), active-connection count, and the Services panel (Ark server, arkswapd, chain data: up or down, and what stops while one is down). Balance refreshes in place over SSE — first visit may briefly show the last cached value before the live one lands. In degraded mode this becomes a red status page with vault readiness + the exit-fuel address. |
 | `/send` | Bridge-native send of the operator's own funds — Ark / Lightning / onchain (cooperative offboard), rail auto-detected from the pasted destination, plus a consolidate-all refresh. |
+| `/history` | The wallet's money events, newest first — Lightning (NWC, CLINK, Send), Ark sends, on-chain deposits, offboards. Plain Ark receives to your address don't show ([HISTORY_DESIGN.md](HISTORY_DESIGN.md)). |
+| `/swaps` | The Lightning swaps in flight and done, with the manual refund for a send whose timeout has passed. |
 | `/exit` | One row per vaulted VTXO: expiry countdown, measured exit cost at the current fee rate, economic verdict. Per-VTXO detail page draws the pre-signed chain as a DAG with live onchain status, runs the exit, shows the CSV countdown, sweeps — and offers the fee boost when a step sits underpriced in the mempool. Works identically in degraded mode. |
 | `/connections` | Active and revoked connections; create / revoke from here. Top panel shows the bootstrap relays and the current outbox set (what new connections will use); each connection row has a live `N/M ●` relay badge that updates in place as relays come and go. |
 | `/connections/:id` | Per-connection NWC log (every `pay_invoice` made through that connection) plus a per-relay status table for that connection's baked-in relay set. |
+| `/backup` | Download the whole wallet (one sqlite file: key, exit proofs, swaps, connections), or show the key after a confirm. |
+| `/faq` | What the wallet can and can't promise, in plain words. |
 
 The pages are still server-rendered HTML; the live updates come
 through a single SSE stream at `/events` that swaps `innerHTML` on
@@ -284,8 +316,9 @@ small marker slots. No client framework, no build step.
 
 ## Operational notes
 
-- **24/7 uptime expected.** The bridge auto-renews your VTXOs as they
-  near expiry. If it stays offline too long the Ark server sweeps them
+- **Keep it running** (see "Why it stays running"). The bridge auto-renews
+  your VTXOs as they near expiry. If it stays offline too long the Ark
+  server sweeps them
   — but there's nothing to recover by hand: the next settlement round
   (run automatically once it's back up) folds them into fresh VTXOs.
   The cost isn't manual work, it's trust — while swept you've given up
@@ -303,19 +336,17 @@ small marker slots. No client framework, no build step.
   (arkswapd pays the routing out of it); receives carry none.
   You'll see it as `fees_paid` in the per-connection history, and on the
   Send tab before you confirm.
-- **Backup the nsec separately.** Your Ark identity is the `nsec`
-  stored in `accounts`. NWC connections, swap log, and other
-  bookkeeping in the same sqlite file rebuild from on-chain/indexer
-  state on each boot, but the nsec doesn't — if you lose the
-  sqlite file you lose access to the funds at its Ark address.
-  The web UI shows the nsec on the setup screen, and after that
-  only on the Backup tab when you ask and confirm (the same tab
-  downloads a copy of the whole sqlite file, key included, taken
-  while the bridge runs, and restores one at `/setup` on a fresh
-  bridge). From a shell, `bun run show-nsec` prints it (reads the hex secret
-  from the sqlite file — the live one, or pass another sqlite path,
-  e.g. a backup copy or a docker volume dir, as an argument — and
-  prints it as `nsec1…`/`npub1…`). Since
+- **Back up.** Your Ark identity is the `nsec` stored in `accounts`.
+  With the key alone you get your coins back while the Ark server is up
+  (the wallet finds them again from it); swaps in flight when the database
+  was lost are lost with it. With the Ark server gone you need the
+  database itself: the exit proofs are in it. The Backup tab downloads the
+  whole sqlite file, taken while the bridge runs, and `/setup` on a fresh
+  install restores it; the same tab shows the key after a confirm. On a
+  desktop, `bun run show-nsec` prints it too (reads the hex secret from the
+  sqlite file — the live one, or pass another sqlite path, e.g. a backup
+  copy or a docker volume dir, as an argument — and prints it as
+  `nsec1…`/`npub1…`). Since
   the key is also a full nostr identity, a phone nostr signer —
   [Amber](https://github.com/greenart7c3/Amber) (Android) or Clave
   (iOS) — makes a good backup home and lets you use the same
@@ -323,12 +354,17 @@ small marker slots. No client framework, no build step.
 
 ## Security model
 
-- The HTTP server binds to **loopback only**. There is no auth and
-  no inbound traffic from anywhere else — opening it to the network
-  is unsafe.
-- The `nsec` is stored **plaintext in the sqlite file**
-  (`./data/bridge.sqlite`, table `accounts`). Protect that file with
-  normal filesystem permissions. Key-isolation paths (OS keystore,
+- The HTTP server binds to **loopback only**. On a desktop there is no
+  auth and no inbound traffic from anywhere else — opening it to the
+  network is unsafe. On Android the app's loopback server also wants a
+  token made fresh each time the engine starts, which only the app's own
+  UI holds.
+- The `nsec` is stored **plaintext in the sqlite file** (table
+  `accounts`). On a desktop that's `./data/bridge.sqlite` — protect it
+  with normal filesystem permissions. On Android it's in the app's
+  private storage, out of other apps' reach, and left out of Android's
+  cloud and device-to-device backups; a backup you download is plaintext
+  too. Key-isolation paths (OS keystore,
   encrypted keyfile, dedicated signer) are documented in
   [`DESIGN.md`](DESIGN.md) §6 but not implemented — they need
   signing-API support the current Ark SDK doesn't offer through a

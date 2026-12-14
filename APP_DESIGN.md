@@ -799,7 +799,7 @@ Each phase ends green or the epic stops there.
 | **P2** S4 + Android host | transport spike, then worker host, Kotlin host, token, export download (done 2026-12-06: §3 S4, §4 files, §6.2) | on the emulator against a regtest stack: `/setup`, dashboard, live SSE, NWC `get_info` / `make_invoice` / `pay_invoice`, exit page renders |
 | **P3** ops | arkswapd CORS (code), `ark.` nginx override removal (VPS) — **user approval** (done 2026-12-07: §7.1; `swap.` serves it once arkswapd is redeployed) | WebView origin reaches both |
 | **P4** durability | Q-POWER, Q-STORE answers; import/recovery views; kill-storm drill; SSE idle-read watchdog (§7.2) (done 2026-12-08: §5.3, §5.4, §7.2, §8.2) | drill green; decisions recorded here |
-| **P5** soak | user's phone, mainnet, small amounts, a week | no missed NWC/CLINK request attributable to the host; battery cost recorded |
+| **P5** soak | user's phone, mainnet, small amounts, a week (done 2026-12-14: below) | no missed NWC/CLINK request attributable to the host; battery cost recorded |
 
 **P2 exit, 2026-12-06** (emulator API 36, WebView 133, a fresh regtest
 harness; the UI driven through its own WebView over DevTools):
@@ -833,6 +833,39 @@ Seen on the way, not host bugs:
 - The balance tile doesn't move on an incoming Ark payment until
   something refreshes the cache. The desktop behaves the same.
 
+**P5 exit, 2026-12-14** (the author's phone: Galaxy S22+, Android 16,
+WebView 158–159, mainnet against the operator's `ark.` and `swap.`, small
+amounts, from 2026-12-08):
+
+- Nothing the host missed. Through 12-12, 19 NWC requests (17
+  `pay_invoice`): the two failures were 21-sat zaps the recipient's side
+  couldn't route, unwound by the cooperative cancel 0.3–4.5 s later with
+  the whole funding coin back. Two CLINK receives failed on 12-08: 100,000
+  sats, more than arkswapd's float held — the operator's side.
+- Restarts: app updates; a reboot (12-10), with the core up 13 s after
+  `BOOT_COMPLETED`; a WebView update (158 → 159) that killed the process,
+  back through START_STICKY within 1.5 min. The user saw nothing wrong in
+  daily use, power cycles included.
+- Battery, the app's own share (`dumpsys batterystats`):
+
+  | sample | on battery (screen off) | app | per hour | CPU |
+  |---|---|---|---|---|
+  | 12-12 | 5.2 h (2.5 h) | 12.5 mAh | 2.4 mAh | 6 min |
+  | 12-14 | 2.2 h (0.5 h) | 4.8 mAh | 2.2 mAh | 2.4 min |
+
+  About 55 mAh a day, 1.3 % of the phone's 4,370 mAh. The spike's
+  2-relay load cost 1.7 mAh/h (§3); the core adds the arkd SSE, the
+  arkswapd ws, more relays and the 29 s probes. The foreground service
+  holds no wake lock of its own, and CPU is minutes a day — the cost is
+  the radios. No reason to change the probe interval (§7.2).
+- Traffic: 4.4 MB/h on 12-12 (19 MB Wi-Fi + 3.7 MB cellular in 5.2 h),
+  2.5 MB/h on 12-14 (5.4 MB in 2.2 h, ~60 MB a day). Between the two the
+  nostr pool stopped leaking a socket per relay outage
+  (`src/nostr/pool.ts`). What the rest is made of is not broken down.
+- Not seen within P5: the first auto-refresh with nobody at the phone
+  (due 12-19). Left to ordinary use; a failure there is its own bug, not
+  the host's.
+
 ## 12. Risks and open questions
 
 - **Q-OEM** — Samsung or other OEM "sleeping apps" kill or freeze a FGS app.
@@ -855,7 +888,8 @@ Seen on the way, not host bugs:
   carries a similar load. The spike's load (2 relays, 330 requests, a DB
   write every 30 s) cost 20.3 mAh in 12 h, inside night-to-night noise, and
   6 mAh in 6.3 h out on cellular (§3). The real core adds the SSE, the ws,
-  more relays and the 29 s probes (§7.2). Re-measure in P5.
+  more relays and the 29 s probes (§7.2). Measured in P5 (§11): 2.2–2.4
+  mAh/h, about 1.3 % of the battery a day.
 - **Q-POLICY** — Play `specialUse` review. Irrelevant for sideload or
   zapstore.
 - **WebView updates** — a WebView package update kills the app process;
