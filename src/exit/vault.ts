@@ -1,5 +1,6 @@
 import type { Db } from '../db'
-import { ChainTxType, type ChainTx } from '@arkade-os/sdk'
+import { ChainTxType, Transaction, type ChainTx } from '@arkade-os/sdk'
+import { base64, hex } from '@scure/base'
 import { danglingEntries } from './chain_order'
 
 // Offline half of unilateral exit (docs/archive/EXIT_PLAN.md §3). While the ASP is alive,
@@ -239,6 +240,21 @@ export function getProofPsbts(db: Db, txids: string[]): Map<string, string> {
     if (row) out.set(txid, row.psbt_base64)
   }
   return out
+}
+
+/**
+ * Output `vout` of the stored proof tx `txid`, or null without a copy (or an
+ * index past its outputs). The copy is re-checked against its own bytes, so
+ * what it says the output is never rests on whoever served it.
+ */
+export function vaultedOutput(db: Db, txid: string, vout: number): { script: string; amount: bigint } | null {
+  const psbt = getProofPsbts(db, [txid]).get(txid)
+  if (!psbt) return null
+  const tx = Transaction.fromPSBT(base64.decode(psbt))
+  if (tx.id !== txid || vout >= tx.outputsLength) return null
+  const out = tx.getOutput(vout)
+  if (!out.script || out.amount === undefined) return null
+  return { script: hex.encode(out.script), amount: out.amount }
 }
 
 /** Non-commitment chain txids that have no stored proof yet — ProofSync's fetch list. */

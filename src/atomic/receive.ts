@@ -30,7 +30,7 @@ import {
 } from './index'
 import { postJson, getJson } from './http'
 import { captureVtxo, expirySec, vtxoStatus } from '../exit/proof_sync'
-import { gcOrphanProofs, removeVtxo } from '../exit/vault'
+import { gcOrphanProofs, isVtxoExitReady, removeVtxo, vaultedOutput } from '../exit/vault'
 import { findExitOp, shouldRetrySwapExit } from '../exit/ops'
 import { confirmSpent, hrp, SCRIPT_VERSION, timelockType, toXOnly } from 'arkswap-core'
 import type { NotifyFn } from '../nostr/notifier'
@@ -208,6 +208,15 @@ interface ReceiveStatus {
  * and restart-safe — safe to call repeatedly; it acts only when arkswapd is funded
  * and the swap isn't already claimed/settled. Returns true once settled.
  */
+function vaultedCoinProblem(db: Db, txid: string, vout: number, script: string, value: number): string | null {
+  const out = vaultedOutput(db, txid, vout)
+  if (!out) return `the vault has no copy of ${txid}, the tx that made the coin`
+  if (out.script !== script) return `${txid}:${vout} is not on the swap's script in the tx that made it`
+  if (out.amount !== BigInt(value)) return `${txid}:${vout} holds ${out.amount} sats in the tx that made it, not the ${value} reported`
+  if (!isVtxoExitReady(db, txid, vout)) return `${txid}:${vout}'s exit proofs aren't all in the vault yet`
+  return null
+}
+
 export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string): Promise<boolean> {
   const repo = new SqliteAtomicSwapRepository(deps.db)
   const swap = repo.get(swapId)
@@ -383,6 +392,17 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
       })
     } catch (e) {
       console.warn(`atomic receive ${swapId}: not claiming yet — the VHTLC's proofs couldn't be vaulted (${e instanceof Error ? e.message : e})`)
+      return false
+    }
+    // Until here what the coin is (v.script, v.value) is the indexer's word —
+    // arkd's, so the operator's, as arkswapd is. A colluding pair could name a
+    // coin on another script and collect the preimage from a claim that can't
+    // succeed, on Ark or on chain (F45). The vault's copy of the tx that made
+    // the coin is bound to its txid: the coin must be ours there, and its exit
+    // ours to take.
+    const problem = vaultedCoinProblem(deps.db, txid, Number(voutStr), sharedPk, v.value)
+    if (problem) {
+      console.warn(`atomic receive ${swapId}: not claiming — ${problem}`)
       return false
     }
   }
