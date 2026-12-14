@@ -129,16 +129,26 @@ let onchain: OnchainExecutor | undefined
 let chainProvider: OnchainProvider | undefined
 if (config.chain) {
   const c = config.chain
-  const provider: OnchainProvider =
-    c.kind === 'bitcoind'
-      ? new BitcoindOnchainProvider(new BitcoindRpc({ url: c.url, user: c.user, password: readFileSync(c.passwordPath, 'utf8').trim() }))
-      : new EsploraProvider(c.url)
+  let bitcoind: BitcoindOnchainProvider | undefined
+  if (c.kind === 'bitcoind') {
+    const auth = { user: c.user, password: readFileSync(c.passwordPath, 'utf8').trim() }
+    bitcoind = new BitcoindOnchainProvider(new BitcoindRpc({ url: c.url, ...auth }), {
+      ...(c.wallet ? { wallet: new BitcoindRpc({ url: `${c.url.replace(/\/+$/, '')}/wallet/${encodeURIComponent(c.wallet)}`, ...auth }) } : {}),
+      onWalletError: (address, e) => log.warn(`onchain: wallet "${c.wallet}" failed to read ${address} (${e.message}) — scanning the UTXO set instead`),
+    })
+  }
+  const provider: OnchainProvider = bitcoind ?? new EsploraProvider(c.url)
   chainProvider = provider
   onchain = new OnchainExecutor({ store, signer, provider, network: config.network, lnd: lightning, receive, locks, log, emit })
   void onchain
     .fuel()
     .then(async (w) => {
       log.info(`onchain: ${c.kind} ${c.url} — fuel address ${w.address} (pays unroll CPFPs; on-chain takes land here)`)
+      if (bitcoind && c.kind === 'bitcoind' && c.wallet) {
+        const why = await bitcoind.useWalletFor(w.address).catch((e: Error) => `can't read it — ${e.message}`)
+        if (why) log.warn(`onchain: fuel reads scan the whole UTXO set (slow) — wallet "${c.wallet}": ${why}`)
+        else log.info(`onchain: fuel reads come from wallet "${c.wallet}"`)
+      }
       const coins = await provider.getCoins(w.address)
       const sats = coins.reduce((n, x) => n + x.value, 0)
       if (sats === 0) log.warn('onchain: the fuel address is empty — an unroll we must push can’t pay its CPFP until it is funded')

@@ -10,7 +10,9 @@ import type { Coin, ExplorerTransaction, OnchainProvider } from '@arkade-os/sdk'
 // Two methods have no bitcoind equivalent and refuse rather than half-work:
 // getTransactions (address history) and watchAddresses. The swap executors
 // only ever ask about specific txids and outpoints, and the fuel address's
-// coins come from scantxoutset.
+// coins come from scantxoutset — or, when a watch-only wallet on the node
+// indexes the address (useWalletFor), from that wallet, which answers in
+// milliseconds where a mainnet scan reads the whole UTXO set.
 
 export interface BitcoindRpcConfig {
   /** e.g. http://172.28.0.1:8332 */
@@ -43,7 +45,8 @@ export class BitcoindRpc {
   private id = 0
   constructor(private readonly cfg: BitcoindRpcConfig) {}
 
-  async call<T>(method: string, params: unknown[] = []): Promise<T> {
+  /** params as an object = named arguments (Core's -named), for the ones whose position moved between releases. */
+  async call<T>(method: string, params: unknown[] | Record<string, unknown> = []): Promise<T> {
     const res = await fetch(this.cfg.url, {
       method: 'POST',
       headers: {
@@ -100,21 +103,97 @@ export function assertPackageAccepted(result: unknown): void {
   }
 }
 
+export interface BitcoindOnchainOptions {
+  /** A watch-only wallet on the same node: a BitcoindRpc at …/wallet/<name>. */
+  wallet?: BitcoindRpc
+  /** A wallet read failed and getCoins scanned instead (slow, still right). */
+  onWalletError?: (address: string, e: Error) => void
+}
+
+type WalletEntry = { address?: string; txid: string; vout: number; blockheight?: number }
+
+const outpointKey = (c: { txid: string; vout: number }) => `${c.txid}:${c.vout}`
+
 export class BitcoindOnchainProvider implements OnchainProvider {
-  constructor(readonly rpc: BitcoindRpc) {}
+  constructor(
+    readonly rpc: BitcoindRpc,
+    private readonly opts: BitcoindOnchainOptions = {},
+  ) {}
+
+  /** Addresses useWalletFor accepted: getCoins answers them from the wallet. */
+  private readonly walleted = new Set<string>()
 
   /**
-   * UTXO-set scan: confirmed coins only — a fuel deposit needs confirming
-   * before it can pay a CPFP anyway. bitcoind runs one scantxoutset at a time
-   * node-wide and refuses a second (-8): ours are queued here, and one that
-   * finds a scan by another process (bridge, arkswapd and a test can share a
-   * node) waits for it — an unroll failing on a busy node would only retry
-   * later, closer to its deadline.
+   * Confirmed coins only — a fuel deposit needs confirming before it can pay a
+   * CPFP anyway. From the wallet for an address useWalletFor accepted (a
+   * failed wallet read falls back to the scan), else a UTXO-set scan. bitcoind
+   * runs one scantxoutset at a time node-wide and refuses a second (-8): ours
+   * are queued here, and one that finds a scan by another process (bridge,
+   * arkswapd and a test can share a node) waits for it — an unroll failing on
+   * a busy node would only retry later, closer to its deadline.
    */
   async getCoins(address: string): Promise<Coin[]> {
+    if (this.walleted.has(address)) {
+      try {
+        return await this.walletCoins(address)
+      } catch (e) {
+        this.opts.onWalletError?.(address, e as Error)
+      }
+    }
     const scan = this.scans.then(() => this.scanOnce(address))
     this.scans = scan.catch(() => {})
     return scan
+  }
+
+  /**
+   * Answer getCoins(address) from the wallet from now on — once the wallet is
+   * seen to watch it and to know every coin one UTXO-set scan (here) finds
+   * for it: an address imported after a coin arrived would otherwise read
+   * short, and fuel that reads short is a CPFP that never goes out. Returns
+   * why not, or undefined when accepted; a wallet that can't be read throws.
+   */
+  async useWalletFor(address: string): Promise<string | undefined> {
+    const wallet = this.opts.wallet
+    if (!wallet) return 'no wallet configured'
+    const info = await wallet.call<{ ismine?: boolean }>('getaddressinfo', [address])
+    if (!info.ismine) return `the wallet does not watch ${address} — importdescriptors addr(${address})`
+    const scanned = await this.getCoins(address)
+    const known = new Set((await this.walletCoins(address)).map(outpointKey))
+    const missing = scanned.filter((c) => !known.has(outpointKey(c)))
+    if (missing.length > 0) {
+      return `the wallet misses ${missing.length} coin(s) the UTXO set holds for ${address} (${missing.map(outpointKey).join(', ')}) — imported after they arrived? rescanblockchain from their height`
+    }
+    this.walleted.add(address)
+    return undefined
+  }
+
+  /**
+   * The wallet as an index only — which outputs ever paid `address` — each
+   * then checked unspent in the chainstate (gettxout without the mempool):
+   * scantxoutset's answer without reading the whole UTXO set. Not
+   * listunspent: the wallet counts a coin spent by any tx of its own that
+   * isn't abandoned or conflicted, so a CPFP child the mempool evicted in a
+   * fee spike would hide its fuel coin until someone abandons the child —
+   * while the unroll it paid for still needs that fuel. include_change: an
+   * output back to the address in a tx spending from it (CPFP or send change)
+   * is "change" to the wallet unless labelled, and change is left out by
+   * default.
+   */
+  private async walletCoins(address: string): Promise<Coin[]> {
+    const { transactions } = await this.opts.wallet!.call<{ transactions: WalletEntry[] }>('listsinceblock', {
+      include_change: true,
+      include_removed: false,
+    })
+    const seen = new Set<string>()
+    const coins: Coin[] = []
+    for (const t of transactions) {
+      const key = outpointKey(t)
+      if (t.address !== address || seen.has(key)) continue
+      seen.add(key)
+      const out = await this.rpc.call<{ value: number } | null>('gettxout', [t.txid, t.vout, false])
+      if (out) coins.push({ txid: t.txid, vout: t.vout, value: satsFromBtc(out.value), status: { confirmed: true, block_height: t.blockheight } })
+    }
+    return coins
   }
 
   private scans: Promise<unknown> = Promise.resolve()

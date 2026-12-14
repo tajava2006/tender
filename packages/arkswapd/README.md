@@ -198,6 +198,16 @@ warning when empty). It pays unroll CPFPs and receives what the executor takes
 on chain. Keep a little there — without it a deadline-bound unroll can't move.
 Without `chain` at all, boot warns and an unrolled VHTLC goes unenforced.
 
+Reading the fuel's coins (each CPFP, `balance`, `onchain utxos`/`send`/`sweep`):
+bitcoind has no address index, so by default it is `scantxoutset` — the whole
+UTXO set, minutes on mainnet. With `chain.bitcoind.wallet` (below) it is a
+watch-only wallet holding just the fuel address: the wallet says which outputs
+ever paid it, `gettxout` says which are still unspent on chain (the scan's
+answer, not the wallet's own spent-tracking — that keeps a coin "spent" by a
+CPFP child the mempool evicted). Boot checks the wallet against one scan and
+keeps scanning, with a warning, if it doesn't watch the address or misses a
+coin; a wallet that stops answering falls back to the scan per read.
+
 ## Operator CLI (`arkswap-cli`)
 
 What arkswapd holds and moving it, `lncli`-style. The CLI is a thin client:
@@ -327,9 +337,9 @@ when the LND cert, macaroon or key file is unreadable.
   "http": { "host": "0.0.0.0", "port": 9010 },
   "logLevel": "info",
   "chain": {
-    "bitcoind": { "url": "http://172.28.0.1:8332", "user": "arkswapd", "passwordPath": "/secrets/bitcoind.password" }
+    "bitcoind": { "url": "http://172.28.0.1:8332", "user": "arkswapd", "passwordPath": "/secrets/bitcoind.password", "wallet": "arkswapd-fuel" }
   },
-  "subdust": {
+  "swap": {
     "sendWindowSecs": 324000,
     "receiveWindowSecs": 21600,
     "payMarginSecs": 600,
@@ -341,7 +351,7 @@ when the LND cert, macaroon or key file is unreadable.
 
 Required: `network`, `arkdUrl`, `lnd.*`, `keyPath`, `dbPath`. `http` defaults to
 `127.0.0.1:9010` (set `0.0.0.0` in a container), `logLevel` to `info`, and every
-`subdust` knob to the value below.
+`swap` knob to the value below.
 
 `admin` is `{ "port": 9011 }` by default — the operator CLI's API, always on the
 container's 127.0.0.1.
@@ -351,6 +361,24 @@ executor looks transactions up by txid — and finds spenders by scanning blocks
 or `esplora` (`{ "url": … }`; must name spenders, as mempool.space does). The
 bitcoind password lives in its own file, read at boot. Optional, but without it
 the VHTLC's on-chain paths go unenforced.
+
+`chain.bitcoind.wallet` (optional) names a watch-only wallet on that node that
+holds the fuel address — fuel reads come from it instead of a UTXO-set scan
+(see Fuel). Once, with the node's own credentials:
+
+```sh
+bitcoin-cli -named createwallet wallet_name=arkswapd-fuel disable_private_keys=true blank=true load_on_startup=true
+bitcoin-cli getdescriptorinfo "addr(<fuel address>)"     # → "descriptor": "addr(…)#checksum"
+bitcoin-cli -rpcwallet=arkswapd-fuel importdescriptors '[{"desc":"addr(…)#checksum","timestamp":"now"}]'
+```
+
+`"now"` finds no coin older than two hours: if the fuel already holds some,
+give the time of the first deposit instead (or `rescanblockchain <height>`
+after). Restart arkswapd — the check runs at boot and logs `fuel reads come
+from wallet …` or why not. Its RPC user needs `getaddressinfo` and
+`listsinceblock` on top of the rest; bitcoind's whitelist is per method, not
+per wallet, so they read every wallet loaded on the node (history, never keys
+or spends).
 
 ### Knobs (`swap` block)
 

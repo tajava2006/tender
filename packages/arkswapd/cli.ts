@@ -69,10 +69,13 @@ const COMMANDS: Command[] = [
   spendable         coins that can be spent offchain right now
   recoverable       coins past their batch (swept/expired) — \`ark refresh\` brings them back
   unrolled          coins an unroll dragged on chain — swept to the fuel after the exit delay
+                    (as the on-chain executor last read them: asOf, at most ~10 min old)
   fundsReceivesNow  the part a dust+ receive opened now may use (batch outlives its T);
                     the largest single receive the float can fund is this total
 onchain
-  confirmed         the fuel address (pays unroll CPFPs; on-chain takes land here)
+  confirmed         the fuel address (pays unroll CPFPs; on-chain takes land here).
+                    Instant with chain.bitcoind.wallet; without it a UTXO-set scan
+                    (minutes on mainnet)
 lightning           LND channel balance: local = what sends can pay out, remote = what
                     receives can take in
 inSwaps             swaps not finished yet, count and sats, per direction`,

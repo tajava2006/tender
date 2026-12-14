@@ -96,12 +96,23 @@ export class AdminService {
   async balance() {
     const { signer, lnd, store, chain, config } = this.d
     const at = { timestamp: new Date() }
-    const [live, recoverable, unrolled, info] = await Promise.all([
+    const [live, recoverable, info, fuelCoins, ln, own] = await Promise.all([
       signer.ownVtxos(),
       signer.ownRecoverableVtxos().catch(() => [] as VirtualCoin[]),
-      signer.ownUnrolledVtxos().catch(() => [] as VirtualCoin[]),
       signer.getInfo(),
+      chain ? this.fuelCoins().catch((e) => ({ error: (e as Error).message })) : null,
+      lnd.channelBalance().catch((e) => ({ error: (e as Error).message })),
+      // Unrolled coins are only in arkd's whole history of the script (its
+      // spendable filter leaves them out): the executor reads that anyway, so
+      // take its copy. Without a chain backend nothing sweeps them — ask arkd.
+      chain
+        ? chain.executor.ownUnrolled()
+        : signer.ownUnrolledVtxos().then(
+            (coins) => ({ coins, readAt: Date.now() }),
+            () => ({ coins: [] as VirtualCoin[], readAt: 0 }),
+          ),
     ])
+    const unrolled = own.coins
     const spendable = live.filter((v) => canSpendOffchain(v, at))
     const stale = [...recoverable, ...live.filter((v) => canRecoverOnchain(v, at))]
     const seen = new Set<string>()
@@ -111,18 +122,21 @@ export class AdminService {
     const T = receiveTimeouts(p, nowSecs(), config.swap.receiveWindowSecs).refundLocktime
     const args = { dust: Number(info.dust), refundLocktime: BigInt(T), marginSecs: receiveFundingMarginSecs(p) }
     const fundable = spendable.filter((v) => isEligibleFundingInput(v, args).eligible)
-    const fuelCoins = chain ? await this.fuelCoins().catch(() => null) : null
-    const ln = await lnd.channelBalance().catch((e) => ({ error: (e as Error).message }))
     const active = (dir: 'send' | 'receive') => store.recent({ direction: dir, limit: 10_000 }).filter((r) => !TERMINAL[dir]!.includes(r.state))
     const inSwaps = (rows: SwapRow[]) => ({ count: rows.length, sats: rows.reduce((n, r) => n + r.amount, 0) })
     return {
       ark: {
         spendable: { sats: sum(spendable), coins: spendable.length },
         recoverable: { sats: sum(recov), coins: recov.length, note: recov.length ? 'past its batch — `ark refresh` brings it back' : undefined },
-        unrolled: { sats: sum(unrolled), coins: unrolled.length, note: unrolled.length ? 'on chain, swept to the fuel address after the exit delay' : undefined },
+        unrolled: {
+          sats: sum(unrolled),
+          coins: unrolled.length,
+          asOf: own.readAt ? new Date(own.readAt).toISOString() : chain ? 'not read yet — the on-chain executor reads it shortly after boot' : 'arkd could not be read',
+          note: unrolled.length ? 'on chain, swept to the fuel address after the exit delay' : undefined,
+        },
         fundsReceivesNow: { sats: sum(fundable), coins: fundable.length, note: 'coins a dust+ receive opened now may use (batch outlives its T)' },
       },
-      onchain: fuelCoins ? { confirmed: { sats: sum(fuelCoins), coins: fuelCoins.length } } : null,
+      onchain: fuelCoins && 'error' in fuelCoins ? fuelCoins : fuelCoins ? { confirmed: { sats: sum(fuelCoins), coins: fuelCoins.length } } : null,
       lightning: ln,
       inSwaps: { receive: inSwaps(active('receive')), send: inSwaps(active('send')) },
     }

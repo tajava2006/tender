@@ -24,7 +24,8 @@ export interface SwapKnobs {
  * spenders. Absent = the VHTLC's on-chain paths go unenforced (a warning at boot).
  */
 export type ChainConfig =
-  | { kind: 'bitcoind'; url: string; user: string; passwordPath: string }
+  /** wallet: a watch-only wallet on that node holding the fuel address — getCoins reads it instead of scanning the UTXO set */
+  | { kind: 'bitcoind'; url: string; user: string; passwordPath: string; wallet?: string }
   | { kind: 'esplora'; url: string }
 
 export interface ArkswapdConfig {
@@ -177,12 +178,13 @@ export const parseConfig = (raw: unknown): { config: ArkswapdConfig; warnings: s
     if ((c.bitcoind === undefined) === (c.esplora === undefined)) {
       r.problems.push('config.chain: exactly one of bitcoind or esplora')
     } else if (c.bitcoind !== undefined) {
-      const b = r.object(c.bitcoind, 'config.chain.bitcoind', ['url', 'user', 'passwordPath'])
+      const b = r.object(c.bitcoind, 'config.chain.bitcoind', ['url', 'user', 'passwordPath', 'wallet'])
       chain = {
         kind: 'bitcoind',
         url: r.string(b, 'url', 'config.chain.bitcoind'),
         user: r.string(b, 'user', 'config.chain.bitcoind'),
         passwordPath: r.string(b, 'passwordPath', 'config.chain.bitcoind'),
+        ...(b.wallet !== undefined ? { wallet: r.string(b, 'wallet', 'config.chain.bitcoind') } : {}),
       }
     } else {
       const e = r.object(c.esplora, 'config.chain.esplora', ['url'])

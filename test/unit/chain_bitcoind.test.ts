@@ -15,10 +15,10 @@ type Handler = (params: any[]) => unknown
 const NOT_FOUND = { __error: { code: -5, message: 'No such mempool or blockchain transaction' } }
 
 function fakeBitcoind(rpc: Record<string, Handler>) {
-  const calls: { method: string; params: any[] }[] = []
-  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+  const calls: { method: string; params: any; url: string }[] = []
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const { method, params } = JSON.parse(String(init?.body))
-    calls.push({ method, params })
+    calls.push({ method, params, url })
     const h = rpc[method]
     if (!h) throw new Error(`unexpected rpc ${method}`)
     const result = h(params) as any
@@ -31,6 +31,96 @@ function fakeBitcoind(rpc: Record<string, Handler>) {
 const A = 'aa'.repeat(32)
 const B = 'bb'.repeat(32)
 const C = 'cc'.repeat(32)
+
+// The fuel address answered from a watch-only wallet (useWalletFor): the wallet
+// says which outputs ever paid the address, the chainstate says which are unspent.
+function walletBitcoind(opts: {
+  ismine?: boolean
+  entries: { address: string; txid: string; vout: number; blockheight?: number }[]
+  utxoSet: Record<string, [address: string, btc: number]> // unspent in the chainstate, by outpoint
+  walletDown?: boolean
+}) {
+  const fake = fakeBitcoind({
+    getaddressinfo: () => ({ ismine: opts.ismine ?? true }),
+    listsinceblock: () => (opts.walletDown ? { __error: { code: -18, message: 'Requested wallet does not exist or is not loaded' } } : { transactions: opts.entries }),
+    gettxout: (params) => {
+      const u = opts.utxoSet[`${params[0]}:${params[1]}`]
+      return u === undefined ? null : { value: u[1], confirmations: 3 }
+    },
+    scantxoutset: (params) => ({
+      success: true,
+      unspents: Object.entries(opts.utxoSet)
+        .filter(([, [address]]) => params[1][0] === `addr(${address})`)
+        .map(([op, [, amount]]) => ({ txid: op.split(':')[0], vout: Number(op.split(':')[1]), amount, height: 900_000 })),
+    }),
+  })
+  const walletErrors: string[] = []
+  const provider = new BitcoindOnchainProvider(new BitcoindRpc({ url: 'http://btc.invalid', user: 'u', password: 'p' }), {
+    wallet: new BitcoindRpc({ url: 'http://btc.invalid/wallet/fuel', user: 'u', password: 'p' }),
+    onWalletError: (_a, e) => walletErrors.push(e.message),
+  })
+  return { provider, calls: fake.calls, walletErrors }
+}
+
+describe('BitcoindOnchainProvider wallet index', () => {
+  test('accepted: getCoins reads the wallet + gettxout, never scans; spent, mempool-only and other addresses are left out', async () => {
+    const { provider, calls } = walletBitcoind({
+      entries: [
+        { address: 'bc1pfuel', txid: A, vout: 0, blockheight: 900_001 }, // unspent
+        { address: 'bc1pfuel', txid: A, vout: 0, blockheight: 900_001 }, // the same output listed twice (send + receive of a change)
+        { address: 'bc1pfuel', txid: B, vout: 1, blockheight: 900_002 }, // spent on chain
+        { address: 'bc1pelse', txid: C, vout: 0, blockheight: 900_003 }, // the wallet's other address
+      ],
+      utxoSet: { [`${A}:0`]: ['bc1pfuel', 0.0002], [`${C}:0`]: ['bc1pelse', 0.5] },
+    })
+    expect(await provider.useWalletFor('bc1pfuel')).toBeUndefined()
+    const before = calls.length
+    expect(await provider.getCoins('bc1pfuel')).toEqual([{ txid: A, vout: 0, value: 20_000, status: { confirmed: true, block_height: 900_001 } }])
+    const read = calls.slice(before)
+    expect(read.map((c) => c.method)).toEqual(['listsinceblock', 'gettxout', 'gettxout'])
+    expect(read[0]!.url).toBe('http://btc.invalid/wallet/fuel')
+    expect(read[0]!.params).toEqual({ include_change: true, include_removed: false })
+    // chainstate only: a coin our own mempool tx spends still counts (as scantxoutset would)
+    expect(read[1]!.params).toEqual([A, 0, false])
+    expect(read[1]!.url).toBe('http://btc.invalid')
+  })
+
+  test('refused when the wallet does not watch the address; getCoins keeps scanning', async () => {
+    const { provider, calls } = walletBitcoind({ ismine: false, entries: [], utxoSet: {} })
+    expect(await provider.useWalletFor('bc1pfuel')).toContain('does not watch bc1pfuel')
+    await provider.getCoins('bc1pfuel')
+    expect(calls.at(-1)!.method).toBe('scantxoutset')
+  })
+
+  // The import-too-late case: a coin that arrived before the descriptor was
+  // imported is in the UTXO set but not in the wallet — fuel would read short.
+  test('refused when the UTXO set holds a coin the wallet never saw', async () => {
+    const { provider, calls } = walletBitcoind({
+      entries: [{ address: 'bc1pfuel', txid: A, vout: 0, blockheight: 900_001 }],
+      utxoSet: { [`${A}:0`]: ['bc1pfuel', 0.0002], [`${B}:2`]: ['bc1pfuel', 0.001] },
+    })
+    expect(await provider.useWalletFor('bc1pfuel')).toContain(`misses 1 coin(s)`)
+    await provider.getCoins('bc1pfuel')
+    expect(calls.at(-1)!.method).toBe('scantxoutset')
+  })
+
+  test('a wallet that fails a read later falls back to the scan and says so', async () => {
+    const opts = { entries: [{ address: 'bc1pfuel', txid: A, vout: 0, blockheight: 900_001 }], utxoSet: { [`${A}:0`]: ['bc1pfuel', 0.0002] as [string, number] }, walletDown: false }
+    const { provider, calls, walletErrors } = walletBitcoind(opts)
+    expect(await provider.useWalletFor('bc1pfuel')).toBeUndefined()
+    opts.walletDown = true
+    expect((await provider.getCoins('bc1pfuel')).map((c) => c.value)).toEqual([20_000])
+    expect(calls.at(-1)!.method).toBe('scantxoutset')
+    expect(walletErrors).toEqual([expect.stringContaining('not loaded')])
+  })
+
+  test('no wallet configured: refused without a call', async () => {
+    const { calls } = fakeBitcoind({})
+    const provider = new BitcoindOnchainProvider(new BitcoindRpc({ url: 'http://btc.invalid', user: 'u', password: 'p' }))
+    expect(await provider.useWalletFor('bc1pfuel')).toBe('no wallet configured')
+    expect(calls.length).toBe(0)
+  })
+})
 
 describe('BitcoindOnchainProvider', () => {
   test('getCoins: scantxoutset BTC → sats, confirmed with height', async () => {
