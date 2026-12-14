@@ -4,7 +4,7 @@ match: "Tender-.*\\.apk$"
 
 name: Tender
 icon: ./android/icon/icon-512.png
-summary: Self-custodial Ark wallet with Nostr Wallet Connect
+summary: Ark wallet with Nostr Wallet Connect
 description: |
   A Bitcoin wallet on Ark that runs on your phone and answers Nostr Wallet
   Connect, so your Nostr apps can zap from it: Lightning both ways, atomic,
