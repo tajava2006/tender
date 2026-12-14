@@ -41,7 +41,8 @@ on the current one (an older wallet is told to update before anything is
 minted or funded) and echoes it, and each side stores it on the swap row and
 rebuilds that swap's scripts with it. The bridge acts on the echo — no echo,
 no funding (send) and no invoice (receive) — and before P leaves on a receive
-it checks that the coin arkswapd names is locked to the script it built.
+it checks that the coin arkswapd names is locked to the script it built
+(below).
 
 ## The VHTLC (dust and above)
 
@@ -77,10 +78,19 @@ only once its LND says the payment is dead — never on "no answer").
 **Receive.** The bridge makes P and sends H → arkswapd issues a hold invoice
 (final CLTV per R4) → the payer's HTLC is held → arkswapd funds the VHTLC with
 `a` from its float (coins whose batch outlives T by an unroll) → the bridge
-checks it **before P leaves** (the output is the script it built;
-`checkReceiveBeforeClaim`: the CSVs, R1, R2, C1) and vaults the VHTLC's proofs → claims offchain with P → arkswapd settles
-the HTLC with P. Failing any check, the bridge never claims: no P out, the
-HTLC times out, the payer is refunded.
+checks it **before P leaves** (`checkReceiveBeforeClaim`: the CSVs, R1, R2, C1)
+and vaults the VHTLC's proofs, then checks the coin in the vault's copy of the
+tx that made it: output on the script it built, holding the value it will
+claim, every proof of its exit stored → claims offchain with P → arkswapd
+settles the HTLC with P. Failing any check, the bridge never claims: no P out,
+the HTLC times out, the payer is refunded.
+
+The coin is checked in the vault, not in the indexer's answer, because the
+indexer is arkd — the same operator as arkswapd. A colluding pair could name a
+coin on another script, report it as the VHTLC, and take P from a claim that
+can never succeed, offchain or on chain. The vault files each tx under the
+txid computed from its own bytes, so the outpoint's txid fixes what the coin
+is.
 
 ## The 4-leaf shared vtxo (below dust)
 
