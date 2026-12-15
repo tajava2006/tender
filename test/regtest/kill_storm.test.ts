@@ -15,7 +15,8 @@ import { decryptContent, encryptContent } from '../../src/nostr/crypto'
 // more often than a desktop. The real bridge process on the regtest-swap
 // harness, paying and receiving over NIP-47, is killed with SIGKILL mid-swap —
 // half the rounds the moment the bridge has written a chosen swap state (a
-// pay's NWC row, init, funded, ln_inflight; a receive's funded, claimed), the
+// pay's NWC row, init, funded, ln_inflight, replied — the NWC row settled while
+// the claim bookkeeping still runs behind the reply; a receive's funded, claimed), the
 // rest at a random time within a swap's span — sometimes again during the
 // restart's own reconcile. After every round the money invariants are
 // checked against Lightning's own record (lnd-peer, the other end of every
@@ -28,7 +29,8 @@ import { decryptContent, encryptContent } from '../../src/nostr/crypto'
 //     say moved, fees included — nothing lost, nothing paid twice
 //
 //   eval "$(test-script/regtest-swap.sh env)" && bun test test/regtest/kill_storm.test.ts
-//   KILL_STORM_ROUNDS=… KILL_STORM_SEED=… to vary or replay a run.
+//   KILL_STORM_ROUNDS=… KILL_STORM_SEED=… to vary or replay a run;
+//   KILL_STORM_AIM=<one of the aims below> aims every round of its kind there.
 
 const ARKD = process.env.REGTEST_ARKD_URL ?? 'http://localhost:7070'
 const ESPLORA = process.env.REGTEST_ESPLORA_URL ?? 'http://localhost:3000/api'
@@ -36,6 +38,7 @@ const ARKSWAPD_URL = process.env.ARKSWAPD_URL
 const RELAY = process.env.REGTEST_NOSTR_RELAY ?? 'ws://localhost:7777'
 const ROUNDS = Number(process.env.KILL_STORM_ROUNDS ?? 8)
 const SEED = Number(process.env.KILL_STORM_SEED ?? Math.floor(Math.random() * 2 ** 31))
+const FORCED_AIM = process.env.KILL_STORM_AIM
 const PORT = 4300 + Math.floor(Math.random() * 600)
 const BASE = `http://127.0.0.1:${PORT}`
 const ENTRY = resolve(import.meta.dir, '../../src/index.ts')
@@ -103,7 +106,10 @@ interface Round {
 }
 
 // Where a kill hurts: after the bridge committed to a swap, before it finished.
-const PAY_AIMS = ['nwc-row', 'init', 'funded', 'ln_inflight'] as const
+// 'replied' is a window, not a swap state: the send has answered (its NWC row
+// settled) while 'claimed' and the vault release are still being booked behind
+// the reply. Milliseconds on regtest — its poll runs flat out.
+const PAY_AIMS = ['nwc-row', 'init', 'funded', 'ln_inflight', 'replied'] as const
 const RECEIVE_AIMS = ['funded', 'claimed'] as const
 
 describe.skipIf(!ARKSWAPD_URL)('kill storm: SIGKILL the bridge mid-swap, restart, check the money', () => {
@@ -199,15 +205,24 @@ describe.skipIf(!ARKSWAPD_URL)('kill storm: SIGKILL the bridge mid-swap, restart
    */
   const storm = async (round: Round, windowMs: number) => {
     const t0 = Date.now()
-    if (rng() < 0.5) {
-      const aim = pick(round.kind === 'pay' ? PAY_AIMS : RECEIVE_AIMS)
+    const aims: readonly string[] = round.kind === 'pay' ? PAY_AIMS : RECEIVE_AIMS
+    const forced = FORCED_AIM !== undefined && aims.includes(FORCED_AIM) ? FORCED_AIM : undefined
+    if (forced !== undefined || rng() < 0.5) {
+      const aim = forced ?? pick(aims)
       round.aim = aim
       const until = Date.now() + 60_000
       while (Date.now() < until) {
         const swap = swapFor(round.hash)
-        if (aim === 'nwc-row' ? rowFor(round.hash) : swap && (swap.state === aim || isTerminal(swap.direction, swap.state))) break
-        if (swap && aim !== 'nwc-row' && !isTerminal(swap.direction, swap.state) && order(round.kind, swap.state) > order(round.kind, aim)) break
-        await Bun.sleep(15)
+        const done = swap !== undefined && isTerminal(swap.direction, swap.state)
+        if (aim === 'nwc-row') {
+          if (rowFor(round.hash)) break
+        } else if (aim === 'replied') {
+          if (done || (rowFor(round.hash)?.state === 'settled' && swap?.state === 'ln_inflight')) break
+        } else {
+          if (swap && (swap.state === aim || done)) break
+          if (swap && !done && order(round.kind, swap.state) > order(round.kind, aim)) break
+        }
+        await Bun.sleep(aim === 'replied' ? 1 : 15)
       }
     } else {
       const ms = Math.floor(rng() * windowMs)
