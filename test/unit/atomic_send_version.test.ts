@@ -69,6 +69,8 @@ describe('atomicSend: the script version', () => {
       let funded = false
       const wallet = {
         identity: { xOnlyPublicKey: async () => key(9) },
+        // read beside init — a read, not a commitment; the refusal still comes before send
+        getSpendableVtxos: async () => [],
         send: async () => {
           funded = true
           return 'x'

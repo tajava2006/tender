@@ -163,9 +163,11 @@ const FUNDING_MARGIN_SECS = 600
  * 'init' + no outpoint + coin on-chain), and markClaimed would race the live
  * flow's own 'claimed' transition — either steal makes the send throw
  * `illegal transition` mid-flight (mainnet 2026-07-29, a push-ws poke landing
- * in the window). Single-process, so a Set is the whole truth; the send's
- * finally releases the id, so a genuine orphan (throw mid-send) is recovered
- * by the next reconcile tick exactly as before. Exported for tests only.
+ * in the window). Single-process, so a Set is the whole truth; the send
+ * releases the id once it and any tail it left running (vault capture, the
+ * post-payment claim bookkeeping) are done, so a genuine orphan (throw
+ * mid-send) is recovered by the next reconcile tick exactly as before.
+ * Exported for tests only.
  */
 export const inflightSends = new Set<string>()
 
@@ -197,19 +199,36 @@ export async function atomicSend(
   const H = hex.decode(paymentHash)
   const a = invoiceSats
 
-  const info = await ark.getInfo()
+  const userXOnly = toXOnly(await deps.wallet.identity.xOnlyPublicKey())
+
+  // The server params, the offer and our coins don't depend on one another, so
+  // they are asked for together: from a phone each is a round trip through the
+  // operator's tunnel, and asked one after another they stood in front of every
+  // payment. Asking for the offer before the params came back costs nothing if
+  // they then fail — init commits no capital, and a retry of the same invoice
+  // gets the same unfunded row back (F17).
+  //
+  // 1. init — arkswapd returns its pubkey + T + d.
+  //
+  // Coin source is the WALLET, not a raw indexer read: getSpendableVtxos is
+  // where the SDK masks inputs a concurrent spend has already claimed (its
+  // pending-spend set), plus contract-locked, pending-recovery, held and
+  // intent-locked coins, and unrolled ones. Reading the indexer directly opted
+  // out of that, so two zaps fired at once each saw the same coin as free.
+  // (SDK 0.5 port: 0.4 read getVtxos here; 0.5's getVtxos is the raw
+  // reporting read and must not feed send({ selectedVtxos }).)
+  const [info, init, ownVtxos] = await Promise.all([
+    ark.getInfo(),
+    postJson<InitResponse>(`${deps.arkswapdUrl}/v1/swap/send/init`, {
+      invoice,
+      userPubkey: hex.encode(userXOnly),
+      scriptVersion: SCRIPT_VERSION,
+    }),
+    deps.wallet.getSpendableVtxos({ withRecoverable: false }),
+  ])
   const serverXOnly = toXOnly(hex.decode(info.signerPubkey))
   const unroll = serverUnrollScript(info.checkpointTapscript)
   const dust = Number(info.dust)
-
-  const userXOnly = toXOnly(await deps.wallet.identity.xOnlyPublicKey())
-
-  // 1. init — arkswapd returns its pubkey + T + d (commits no capital).
-  const init = await postJson<InitResponse>(`${deps.arkswapdUrl}/v1/swap/send/init`, {
-    invoice,
-    userPubkey: hex.encode(userXOnly),
-    scriptVersion: SCRIPT_VERSION,
-  })
   // An arkswapd that ignores scriptVersion builds the older script: funding
   // ours would lock the coins where it never looks, until T.
   if (init.scriptVersion !== SCRIPT_VERSION) {
@@ -268,15 +287,8 @@ export async function atomicSend(
   // funding change ⇒ the wallet can never be left with a sub-dust remainder
   // here; the claim split returns V′ − a − fee, which is 0 (no change output,
   // the coins were exactly a + fee — how Lightning empties the wallet) or
-  // ≥ dust (regular). Net cost stays a + fee either way.
-  // Coin source is the WALLET, not a raw indexer read: getSpendableVtxos is
-  // where the SDK masks inputs a concurrent spend has already claimed (its
-  // pending-spend set), plus contract-locked, pending-recovery, held and
-  // intent-locked coins, and unrolled ones. Reading the indexer directly opted
-  // out of that, so two zaps fired at once each saw the same coin as free.
-  // (SDK 0.5 port: 0.4 read getVtxos here; 0.5's getVtxos is the raw
-  // reporting read and must not feed send({ selectedVtxos }).)
-  const ownVtxos = await deps.wallet.getSpendableVtxos({ withRecoverable: false })
+  // ≥ dust (regular). Net cost stays a + fee either way. The coins were read
+  // above, beside init.
   // Eligibility (regular / spendable / outlasts T) is the vendored rule arkswapd
   // shares; WHICH eligible coin to burn is a bridge-only policy, so the
   // ascending-by-value accumulation is replaced by the exit-cost-aware selector
@@ -319,6 +331,11 @@ export async function atomicSend(
   // so a reconcile pass poked mid-send can never read the row without seeing
   // the registration (F19).
   inflightSends.add(init.swapId)
+  // Work this call leaves running when it returns (the vault capture, the
+  // post-payment bookkeeping). The registration outlives the call until it
+  // settles: a reconcile pass landing its own 'claimed' or vault release in
+  // between would collide with it exactly as F19 describes. Never rejects.
+  let settling: Promise<void> | undefined
   try {
     repo.create({
       id: init.swapId,
@@ -375,20 +392,27 @@ export async function atomicSend(
     // alone would leave it invisible — and the ASP dying mid-swap is exactly
     // when the pre-signed chain is needed (docs/archive/ATOMIC_SUBDUST_PLAN.md §8).
     // Best-effort: a degraded safety mirror must not fail the swap.
-    try {
-      await captureVtxo(deps.db, indexer, {
-        txid: shared.txid,
-        vout: shared.vout,
-        valueSat: shared.value,
-        source: 'atomic',
-        script: hex.encode(script.pkScript),
-        tapTree: hex.encode(script.encode()),
-        status: vtxoStatus(coin),
-        expiresAt: expirySec(coin),
-      })
-    } catch (err) {
-      console.warn(`atomic send ${init.swapId}: vault capture failed (swap unaffected):`, err)
-    }
+    //
+    // Not awaited before the hand-off: it never gated it (a failed capture only
+    // logs), and its two indexer round trips stood in front of every payment. It
+    // runs beside the presign and arkswapd's pay instead. What does stay ordered is
+    // the row landing before anything releases it — the claim's bookkeeping, the
+    // cooperative cancel, or a reconcile pass once the registration lapses — so each
+    // of those waits for it.
+    const captured = captureVtxo(deps.db, indexer, {
+      txid: shared.txid,
+      vout: shared.vout,
+      valueSat: shared.value,
+      source: 'atomic',
+      script: hex.encode(script.pkScript),
+      tapTree: hex.encode(script.encode()),
+      status: vtxoStatus(coin),
+      expiresAt: expirySec(coin),
+    }).then(
+      () => undefined,
+      (err: unknown) => console.warn(`atomic send ${init.swapId}: vault capture failed (swap unaffected):`, err),
+    )
+    settling = captured
 
     // 4. 4-leaf only: compute the split + pre-sign the claim pair. arkswapd's
     // output uses arkswapd's own wallet-script delay (boltzScriptDelay) —
@@ -428,6 +452,8 @@ export async function atomicSend(
       { swapId: init.swapId, fundingOutpoint: `${shared.txid}:${shared.vout}`, ...(presig ? { presigs: presig } : {}) },
     )
     if (fund.status !== 'claimed' || fund.preimage === undefined) {
+      // The cancel below releases the vault row: the capture lands first.
+      await captured
       repo.transition(init.swapId, fund.status === 'failed' ? 'refund_wait' : 'failed')
       deps.notify?.(
         'send-fail',
@@ -468,26 +494,44 @@ export async function atomicSend(
     // settles it from this row, and a settled payment without its preimage is
     // no proof of payment.
     repo.setPreimage(init.swapId, fund.preimage)
-    if (await confirmClaimSpent(indexer, shared.txid, shared.vout)) {
-      repo.transition(init.swapId, 'claimed')
-      // Terminal success: the shared vtxo is spent by the claim split (our change
-      // arrives at the wallet address, where ProofSync covers it) — release the
-      // lifecycle-owned vault row.
-      releaseVaultRow(deps.db, shared.txid, shared.vout)
-    } else {
-      console.warn(
-        `atomic send ${init.swapId}: arkswapd reported claimed but the shared vtxo isn't spent per the indexer — keeping recoverable (F4); refund executor reclaims V after T`,
-      )
-    }
-    // After the F4 if/else on purpose: the LN payment succeeded either way
-    // (we hold the preimage) — only the claim bookkeeping differs.
-    deps.notify?.(
-      'send-ln',
-      () => `send: LN paid — ${a} sats (+${fee} fee) [hash ${paymentHash.slice(0, 8)}]`,
-    )
+    // The answer is decided here — the preimage is the payment — so the check
+    // below runs after this call returns rather than in front of the caller's
+    // reply (it polls up to 6 s when the indexer lags). The registration holds
+    // until it is done, and a crash in between leaves exactly the row a crash
+    // right here always did: ln_inflight with its preimage, which the
+    // reconciler's markClaimed finishes with the same F4 check.
+    settling = (async () => {
+      try {
+        await captured
+        if (await confirmClaimSpent(indexer, shared.txid, shared.vout)) {
+          repo.transition(init.swapId, 'claimed')
+          // Terminal success: the shared vtxo is spent by the claim split (our change
+          // arrives at the wallet address, where ProofSync covers it) — release the
+          // lifecycle-owned vault row.
+          releaseVaultRow(deps.db, shared.txid, shared.vout)
+        } else {
+          console.warn(
+            `atomic send ${init.swapId}: arkswapd reported claimed but the shared vtxo isn't spent per the indexer — keeping recoverable (F4); refund executor reclaims V after T`,
+          )
+        }
+        // After the F4 if/else on purpose: the LN payment succeeded either way
+        // (we hold the preimage) — only the claim bookkeeping differs.
+        deps.notify?.(
+          'send-ln',
+          () => `send: LN paid — ${a} sats (+${fee} fee) [hash ${paymentHash.slice(0, 8)}]`,
+        )
+      } catch (err) {
+        console.warn(`atomic send ${init.swapId}: paid, but the claim bookkeeping failed — the reconciler finishes it:`, err)
+      }
+    })()
     return { amount: a + fee, preimage: fund.preimage, txid, swapId: init.swapId }
   } finally {
-    inflightSends.delete(init.swapId)
+    if (settling) {
+      const id = init.swapId
+      void settling.finally(() => inflightSends.delete(id))
+    } else {
+      inflightSends.delete(init.swapId)
+    }
   }
 }
 
@@ -1232,7 +1276,10 @@ async function locateFunding(
     // precisely; fall back to a value match only if the txid isn't indexed yet.
     const v = vtxos.find((x) => x.txid === fundingTxid) ?? vtxos.find((x) => x.value === value)
     if (v) return { shared: { txid: v.txid, vout: v.vout, value: v.value, script }, coin: v }
-    await new Promise((r) => setTimeout(r, 500))
+    // arkd writes the new vtxo from an event handler after finalize has already
+    // answered, so a miss here is usually milliseconds of lag: look again soon,
+    // backing off to 500 ms (~9 s in all, as before).
+    await new Promise((r) => setTimeout(r, Math.min(500, 100 * (i + 1))))
   }
   throw new Error(`shared vtxo (value=${value}) never appeared after funding ${fundingTxid}`)
 }
