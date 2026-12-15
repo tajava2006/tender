@@ -124,7 +124,9 @@ half-mirrored VTXO reads as not-ready rather than as a silently broken exit.
 
 **ProofSync** (`proof_sync.ts` + `sync_service.ts`) keeps it current. One pass:
 diff live VTXOs against the vault → fetch chains (paged) only for incomplete
-ones → fetch only the PSBTs the vault lacks (paged, batched) → store atomically
+ones → fetch only the PSBTs the vault lacks (paged, at most 50 txids a request:
+the txids ride in the URL, and past ~110 a reverse proxy's 8 KB request line
+refuses it — 414, seen on the phone through nginx) → store atomically
 per VTXO → evidence-gated GC over rows the live set dropped (below). Fetched
 PSBTs are keyed by their **decoded txid, never response order** — a mislabeled
 proof would surface as a broken exit at the worst possible time, so the label

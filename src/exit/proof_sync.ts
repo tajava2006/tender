@@ -97,6 +97,13 @@ export interface ProofSyncResult {
 // 50 pages × 100 is an order of magnitude of headroom).
 const MAX_PAGES = 50
 const PAGE_SIZE = 100
+// The txids travel in the URL (`?txids=…&txids=…`, ~71 bytes each), and a
+// long chain's missing set made it longer than a reverse proxy takes: nginx's
+// default 8 KB request line answers 414 past ~110 txids, with no CORS header,
+// so the WebView only saw a CORS failure and that vtxo never got its proofs.
+// arkd itself has no such cap — the desktop, talking to arkd directly, never
+// hit it. 50 keeps a request near 3.6 KB, under even a 4 KB limit.
+const TXIDS_PER_REQUEST = 50
 
 /**
  * The chain in ONE request. Never page this.
@@ -129,16 +136,18 @@ async function fetchProofPsbts(
   txids: string[],
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  if (txids.length === 0) return out
-  let pageIndex = 0
-  for (let i = 0; i < MAX_PAGES; i++) {
-    const res = await indexer.getVirtualTxs(txids, { pageIndex, pageSize: PAGE_SIZE })
-    for (const psbtB64 of res.txs) {
-      const tx = Transaction.fromPSBT(base64.decode(psbtB64))
-      out.set(tx.id, psbtB64)
+  for (let start = 0; start < txids.length; start += TXIDS_PER_REQUEST) {
+    const chunk = txids.slice(start, start + TXIDS_PER_REQUEST)
+    let pageIndex = 0
+    for (let i = 0; i < MAX_PAGES; i++) {
+      const res = await indexer.getVirtualTxs(chunk, { pageIndex, pageSize: PAGE_SIZE })
+      for (const psbtB64 of res.txs) {
+        const tx = Transaction.fromPSBT(base64.decode(psbtB64))
+        out.set(tx.id, psbtB64)
+      }
+      if (!res.page || res.page.next <= res.page.current) break
+      pageIndex = res.page.next
     }
-    if (!res.page || res.page.next <= res.page.current) break
-    pageIndex = res.page.next
   }
   return out
 }
