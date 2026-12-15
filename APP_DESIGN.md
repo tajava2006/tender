@@ -640,7 +640,14 @@ stays core and unchanged.
   app**. The UI's view shares the service view's renderer (§3, S4), and
   an unhandled renderer death in any view kills the app process.
 - An ongoing low-importance notification, required for an FGS. It shows
-  liveness only, never amounts.
+  liveness only, never amounts. The engine runs on without it, so it can go
+  missing unnoticed: a first launch posts it while the permission prompt is
+  still open, Android 13+ drops a notification posted without the
+  permission (the Allow that follows doesn't bring it back), and Android
+  14+ lets the user swipe it away. Each return to the UI, the prompt
+  closing included, has the service post it again if it's missing. It asks
+  to be shown at once (`FOREGROUND_SERVICE_IMMEDIATE`): Android 12+ would
+  otherwise hold it back ~10 s.
 
 ### 8.2 Kills are routine
 

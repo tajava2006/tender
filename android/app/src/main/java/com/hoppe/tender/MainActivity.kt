@@ -2,6 +2,7 @@ package com.hoppe.tender
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -60,6 +61,23 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         HostService.loopback?.onDownload = ::offerDownload
+        restoreEngineNotification()
+    }
+
+    // The engine can run on with its notification gone. A first launch starts
+    // the service while the permission prompt above is still open, and
+    // Android 13+ drops a notification posted without the permission — the
+    // Allow that follows doesn't bring it back. Android 14+ also lets the
+    // user swipe it away. Closing the prompt resumes this activity, as does
+    // any return to the app: here the service posts it again, through
+    // startForeground so it stays the service's own notification.
+    private fun restoreEngineNotification() {
+        if (!HostService.isRunning) return
+        val nm = getSystemService(NotificationManager::class.java)
+        if (!nm.areNotificationsEnabled()) return
+        if (nm.getNotificationChannel(HostService.CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
+        if (nm.activeNotifications.any { it.id == HostService.NOTIFICATION_ID }) return
+        startForegroundService(Intent(this, HostService::class.java))
     }
 
     override fun onPause() {

@@ -271,14 +271,20 @@ class HostService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_tender)
             .setContentTitle("Tender")
             .setContentText("Wallet engine running")
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .build()
+        // Android 12+ may hold a foreground service's notification back ~10 s
+        // in case the service ends soon. This one runs for good, and the
+        // notification is the only sign that it does.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder.build()
     }
 
     companion object {
@@ -293,8 +299,8 @@ class HostService : Service() {
             private set
         private const val MIN_CHROME = 102
         private const val STOP_WAIT_MS = 4_000L
-        private const val NOTIFICATION_ID = 1
-        private const val CHANNEL_ID = "engine"
+        const val NOTIFICATION_ID = 1
+        const val CHANNEL_ID = "engine"
     }
 }
 
