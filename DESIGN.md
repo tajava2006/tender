@@ -280,6 +280,14 @@ point only adds its own bookkeeping.
    unwound at once through the cooperative cancel; the T refund and, past
    that, our own on-chain leaf are the backstops. Too few eligible coins is
    refused before anything moves (INSUFFICIENT_BALANCE).
+   It returns as soon as arkswapd hands back the preimage. The swap's own
+   bookkeeping — the check that the claim spent our funding before the row
+   reads `claimed` (F4) and the vault row's release — finishes behind the
+   reply, with the swap kept from the reconciler until it does. From a phone
+   every request before the reply is a round trip through the operator's
+   tunnel, so the path keeps them few: the server params, the offer and our
+   coins are read together, and the vault capture of the swap output runs
+   beside the hand-off to arkswapd instead of in front of it.
 5. On success: `fees_paid_msat = paidMsat − invoiceMsat`, `amount_msat`
    stays the nominal, and `connections.spent_msat` gains `paidMsat` in the
    same sqlite transaction (`settleOutgoing`, `src/ln_ledger.ts`). On an

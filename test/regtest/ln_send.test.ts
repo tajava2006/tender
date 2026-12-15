@@ -113,11 +113,15 @@ describe.skipIf(!ARKSWAPD_URL)('LN send core on regtest', () => {
     expect(r.fees_paid_msat).toBe(25_000) // ceil(5,000 × 0.5%)
     expect(res.fees_paid).toBe(25_000)
     // dust+ rides the VHTLC (PROTOCOL.md): its delays are on the row, no presig.
-    const swap = db
-      .query<{ vhtlc: string | null; presigs_json: string | null; state: string }, [string]>(
-        `SELECT vhtlc, presigs_json, state FROM atomic_swaps WHERE payment_hash = ?`,
-      )
-      .get(inv.r_hash)!
+    // 'claimed' is booked behind the reply (the F4 spent check no longer holds it up).
+    const swap = await waitFor('the swap booked as claimed', () => {
+      const s = db
+        .query<{ vhtlc: string | null; presigs_json: string | null; state: string }, [string]>(
+          `SELECT vhtlc, presigs_json, state FROM atomic_swaps WHERE payment_hash = ?`,
+        )
+        .get(inv.r_hash)!
+      return s.state === 'claimed' ? s : undefined
+    }, 15_000)
     expect(swap.state).toBe('claimed')
     expect(swap.vhtlc).not.toBeNull()
     expect(swap.presigs_json).toBeNull()
@@ -159,6 +163,13 @@ describe.skipIf(!ARKSWAPD_URL)('LN send core on regtest', () => {
     // The send runs with no handler awaiting it (the process "died" there).
     await sendLightning({ lightning, wallet, arkServerUrl: ARKD, db }, inv.payment_request)
     expect(row('evt-4').state).toBe('pending')
+    // The reconcile settles from a claimed swap row, and 'claimed' is booked
+    // behind the send's return (after a real crash: by the resume's markClaimed).
+    await waitFor('the swap booked as claimed', () =>
+      db.query<{ state: string }, [string]>(`SELECT state FROM atomic_swaps WHERE payment_hash = ?`).get(inv.r_hash)?.state === 'claimed'
+        ? true
+        : undefined,
+    15_000)
     reconcileAtomicSendRows(db)
     const r = row('evt-4')
     expect(r.state).toBe('settled')
@@ -191,11 +202,13 @@ describe.skipIf(!ARKSWAPD_URL)('LN send core on regtest', () => {
       const res = await pay('evt-s3', inv.payment_request, w, dbw, connw)
       expect(sha256(res.preimage)).toBe(inv.r_hash)
       expect(peer('lookupinvoice', inv.r_hash).state).toBe('SETTLED')
-      // claimed = the indexer saw the change-less claim spend the shared vtxo (arkd took it)
-      const swap = dbw
-        .query<{ state: string }, [string]>(`SELECT state FROM atomic_swaps WHERE payment_hash = ?`)
-        .get(inv.r_hash)
-      expect(swap?.state).toBe('claimed')
+      // claimed = the indexer saw the change-less claim spend the shared vtxo (arkd took it);
+      // booked behind the reply, so wait for it
+      await waitFor('the swap booked as claimed', () =>
+        dbw.query<{ state: string }, [string]>(`SELECT state FROM atomic_swaps WHERE payment_hash = ?`).get(inv.r_hash)?.state === 'claimed'
+          ? true
+          : undefined,
+      15_000)
       await waitFor('the wallet empty', async () => {
         const b = await w.getBalance()
         return (await w.getSpendableVtxos()).length === 0 && b.available === 0 ? true : undefined
