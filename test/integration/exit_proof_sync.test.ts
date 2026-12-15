@@ -205,6 +205,32 @@ describe('proof sync', () => {
     expect(fake2.virtualTxCalls).toEqual([[ark2.txid]]) // shared branch never refetched
   })
 
+  test('long chain: proofs are asked for 50 txids at a time, and all of them land', async () => {
+    // A vtxo many offchain hops from its batch: 130 ark txs, then tree → commitment.
+    // In one request those txids made a ~9 KB URL, which nginx refuses (414).
+    const hops = Array.from({ length: 130 }, (_, i) => makeProof(10 + i))
+    const mk = (txid: string, type: ChainTxType, spends: string[]): ChainTx => ({
+      txid,
+      type,
+      expiresAt: '1783431985',
+      spends,
+    })
+    const chain: ChainTx[] = [
+      ...hops.map((h, i) => mk(h.txid, ChainTxType.ARK, [hops[i + 1]?.txid ?? tree.txid])),
+      mk(tree.txid, ChainTxType.TREE, [COMMITMENT_TXID]),
+      mk(COMMITMENT_TXID, ChainTxType.COMMITMENT, []),
+    ]
+    const txs = new Map([...hops.map((h) => [h.txid, h.psbtB64] as const), [tree.txid, tree.psbtB64]])
+    const fake = makeFake({ chains: { [`${hops[0]!.txid}:0`]: chain }, txs })
+
+    const res = await syncProofs(temp.db, fake.indexer, [vtxoOf(hops[0]!)], PUBKEY)
+
+    expect(res.failed).toEqual([])
+    expect(fake.virtualTxCalls.map((c) => c.length)).toEqual([50, 50, 31])
+    expect(new Set(fake.virtualTxCalls.flat()).size).toBe(131)
+    expect(isVtxoExitReady(temp.db, hops[0]!.txid, 0)).toBe(true)
+  })
+
   // F22: "ancestry is immutable" is true of the ancestry, not of our copy. A
   // chain captured with a hole used to be frozen forever — proof completeness
   // can't see a tx the chain never listed, so the skip below fired every pass
