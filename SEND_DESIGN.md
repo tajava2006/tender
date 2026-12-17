@@ -51,8 +51,37 @@ Classify the pasted destination, then dispatch:
 | Ark address (`isValidArkAddress`) | offchain | `wallet.sendBitcoin({ address, amount })` (`send` is the successor) | instant, **free** (offchain-in/out fee = 0) |
 | onchain address | **collaborative offboard** | `new Ramps(wallet).offboard(addr, feeInfo, amount?)` | one settlement round, arkd `onchain-output` intent fee |
 
-Classification order: try `decodeInvoice` (bolt11) → `isValidArkAddress` → else
-treat as onchain. `feeInfo` for offboard = `arkProvider.getInfo().fees`.
+`feeInfo` for offboard = `arkProvider.getInfo().fees`.
+
+`parseDestination` ([`destination.ts`](src/destination.ts)) decides, for typed,
+pasted and scanned input alike, at review and again at confirm:
+
+- **Bare forms:** noffer (§9), bolt11, Ark address, onchain address (checksum and
+  network checked). Upper-case bech32, as many QR codes print it, comes out in
+  lower case. Anything else is refused with a reason; it used to count as
+  onchain, which a camera pointed at any odd code would have turned into an
+  offboard review.
+- **`lightning:`** is stripped. LNURL, Lightning addresses and BOLT12 are named
+  in the refusal.
+- **`bitcoin:` (BIP-21)**, with `ark=` and `lightning=` beside the address: the
+  cheapest one this wallet can pay. Ark only if the address is on our own Ark
+  server (an offchain send reaches no other), then an invoice that has an
+  amount, then onchain. `amount=` fills the amount, parsed from its digits. An
+  unknown `req-` parameter refuses the URI.
+
+### Scanning a QR code
+
+**Scan QR** on the Send form opens the camera, on the desktop and in the Android
+app. The page's script only turns frames into text
+([`web/client/qr_scan.ts`](src/web/client/qr_scan.ts), the decoder of the `qr`
+package we already draw codes with) and posts that to `/send/parse`, which
+answers with the bare destination and what the form should ask for. An invoice
+or a fixed-price offer goes straight to the review page, where no money has
+moved yet; an address stops at the amount. A pasted URI takes the same way. The
+camera goes off when a code is read, on Cancel, and when the page is hidden.
+
+The script is the only bundled one in the UI. The host provides it
+(`Platform.qrScanner`, APP_DESIGN.md §4.1).
 
 ## 3. Onchain = offboard only, never Boltz chain swap
 
@@ -135,9 +164,12 @@ MAX is **rail-aware** — the spendable max differs per rail (see §7):
   internally) — it's a CEL program, could be flat or proportional, so never
   hardcode a "fixed" number. Disable only when `total − fee < dust` (output would
   be sub-dust → invalid).
-- **LN** is **amount-specified only** (paste invoice; no MAX button at all).
-- To fully empty a wallet that has LN residual: send LN, then drain the
-  remainder via Ark send or offboard.
+- **Lightning, pasted invoice** — no MAX: the invoice fixes the amount.
+- **Lightning, noffer MAX** (`lnMax`) = `lnDrainInvoiceSat(offchain-spendable,
+  fee%)`, the amount that plus the fee is the whole balance. No button while
+  sub-dust/swept coins exist (a swap can't spend them, so they'd be stranded —
+  Refresh first), at a total the rounded-up fee skips, or while arkswapd's fee
+  isn't known; the form says which.
 
 ## 5. Sub-dust truth — RAIL-DEPENDENT (verified)
 
@@ -484,7 +516,7 @@ the existing Lightning path. Spec: reference/CLINK/specs/clink-offers.md.
 
 ### Classification
 
-- Add `noffer1` prefix → rail `'clink'` to `classifyDestination`, ahead of
+- `noffer1` prefix → rail `'clink'` in `parseDestination`, ahead of
   bolt11/ark/onchain (unambiguous prefix).
 
 ### Resolve round-trip (our own sender loop — no ClinkSDK dep)
@@ -532,8 +564,11 @@ requested one — so a variable-priced quote is seen before paying.
 
 ### amount/MAX, fire-and-forget
 
-- **No MAX** — like LN, amount-specified; drain-to-zero is structurally
-  impossible over a swap (§4).
+- **MAX** where the payer sets the amount (§4): counted again from the wallet at
+  review, since the page's number may predate a payment, then asked of the payee
+  as a plain `amount_sats`. A fixed-price offer ignores it, and a variable one may
+  answer with another amount — the review shows the invoice's and then doesn't
+  call it a drain.
 - **Not fire-and-forget** — resolve is a synchronous await (+timeout) inside the
   review POST; payment is the existing LN async/SSE result. No new state machine.
   A dead relay stalls review until timeout (success is ~1–3s); acceptable for an

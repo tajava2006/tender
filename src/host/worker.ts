@@ -96,9 +96,17 @@ async function boot(init: WorkerInit): Promise<void> {
     knownAccount: init.account,
     openImage: (bytes) => WasmDb.deserialize(sqlite!, bytes),
     WebSocket,
+    qrScanner,
   })
   console.log(`worker: core up after ${Date.now() - startedAt} ms`)
   reportAccount()
+}
+
+// Next to this bundle in the app's assets, like the wasm (android/build.sh).
+async function qrScanner(): Promise<string> {
+  const res = await fetch(new URL('./qr-scan.js', scope.location.href))
+  if (!res.ok) throw new Error(`qr-scan.js: HTTP ${res.status}`)
+  return res.text()
 }
 
 const currentNpub = (): string | null => {

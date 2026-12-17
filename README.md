@@ -301,7 +301,7 @@ The web UI surfaces these views:
 |---|---|
 | `/setup` | First-run identity flow (paste or generate nsec). Shown automatically until an account exists; redirects to `/` once configured. |
 | `/` | Balance, exit readiness (proven vs ASP-claimed VTXOs), the three receive handles (Ark address, CLINK noffer with live relay status, onchain boarding address), active-connection count, and the Services panel (Ark server, arkswapd, chain data: up or down, and what stops while one is down). Balance refreshes in place over SSE — first visit may briefly show the last cached value before the live one lands. In degraded mode this becomes a red status page with vault readiness + the exit-fuel address. |
-| `/send` | Bridge-native send of the operator's own funds — Ark / Lightning / onchain (cooperative offboard), rail auto-detected from the pasted destination, plus a consolidate-all refresh. |
+| `/send` | Bridge-native send of the operator's own funds — Ark / Lightning / onchain (cooperative offboard), rail auto-detected from the destination you paste or scan (QR, with the camera), plus a consolidate-all refresh. |
 | `/history` | The wallet's money events, newest first — Lightning (NWC, CLINK, Send), Ark sends, on-chain deposits, offboards. Plain Ark receives to your address don't show ([HISTORY_DESIGN.md](HISTORY_DESIGN.md)). |
 | `/swaps` | The Lightning swaps in flight and done, with the manual refund for a send whose timeout has passed. |
 | `/exit` | One row per vaulted VTXO: expiry countdown, measured exit cost at the current fee rate, economic verdict. Per-VTXO detail page draws the pre-signed chain as a DAG with live onchain status, runs the exit, shows the CSV countdown, sweeps — and offers the fee boost when a step sits underpriced in the mempool. Works identically in degraded mode. |
@@ -312,7 +312,9 @@ The web UI surfaces these views:
 
 The pages are still server-rendered HTML; the live updates come
 through a single SSE stream at `/events` that swaps `innerHTML` on
-small marker slots. No client framework, no build step.
+small marker slots. No client framework, no build step; the one
+bundled script is the Send tab's QR scanner, which Tender bundles
+itself the first time you scan.
 
 ## Operational notes
 

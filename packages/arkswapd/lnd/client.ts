@@ -49,6 +49,11 @@ export class LndError extends Error {
   get notFound(): boolean {
     return this.code === grpc.status.NOT_FOUND
   }
+
+  /** LND itself couldn't be reached or didn't answer in time — not its verdict on the request. */
+  get unreachable(): boolean {
+    return this.code === grpc.status.UNAVAILABLE || this.code === grpc.status.DEADLINE_EXCEEDED
+  }
 }
 
 const toLndError = (method: string, err: unknown): LndError => {
@@ -206,7 +211,11 @@ export class LndClient {
       }),
     )
     const pkg = loadPackage()
-    const opts: grpc.ChannelOptions = { 'grpc.max_receive_message_length': MAX_RECEIVE_BYTES }
+    const opts: grpc.ChannelOptions = {
+      'grpc.max_receive_message_length': MAX_RECEIVE_BYTES,
+      // The stock backoff grows to 2 min: that long after LND is back we'd still call it down.
+      'grpc.max_reconnect_backoff_ms': 10_000,
+    }
     // Bun's TLS rejects an IP literal as the SNI servername (Node only warns),
     // and production dials LND by IP. LND's self-signed cert always carries
     // DNS:localhost, and the cert itself is pinned as the only trusted root,

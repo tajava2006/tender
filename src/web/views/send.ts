@@ -6,6 +6,7 @@ import type { OffboardRow } from '../../offboards'
 import {
   classifyVtxos,
   isExpiringSoon,
+  lnMax,
   offboardFeeSat,
   offboardMaxSat,
   type SendData,
@@ -194,6 +195,8 @@ export function renderBreakdownFragment(value: SendData | null): RawHtml {
 export function sendView(args: {
   value: SendData | null
   offboards: OffboardRow[]
+  /** The host has the scanner script: offer the camera. */
+  canScan?: boolean
   error?: string
 }): RawHtml {
   const buckets = args.value ? classifyVtxos(args.value.vtxos, args.value.arkInfo.dust) : null
@@ -206,6 +209,14 @@ export function sendView(args: {
   const arkSendMaxSat = buckets && arkLeftoverSat === 0 ? buckets.spendableSat : 0
   const offboardMax = args.value && buckets ? offboardMaxSat(args.value.arkInfo, buckets) : null
   const offboardMaxAttr = offboardMax ?? 0
+  const ln = args.value && buckets ? lnMax(buckets, args.value.lnFeePercent) : null
+  const lnMaxSat = ln && 'sat' in ln ? ln.sat : 0
+  const lnMaxHint =
+    ln === null || buckets === null
+      ? ''
+      : 'sat' in ln
+        ? `Max empties the wallet: ${fmtSats(ln.sat)} + ${fmtSats(buckets.spendableSat - ln.sat)} fee.`
+        : ln.reason
   return layout({
     title: 'Send',
     current: 'send',
@@ -215,12 +226,16 @@ export function sendView(args: {
       <form method="post" action="/send" data-send-form
             data-ark-max="${arkSendMaxSat}"
             data-ark-leftover="${arkLeftoverSat}"
-            data-offboard-max="${offboardMaxAttr}">
-        <label>
-          Destination
-          <input type="text" name="destination" placeholder="bolt11 · noffer · Ark address · onchain address"
+            data-offboard-max="${offboardMaxAttr}"
+            data-ln-max="${lnMaxSat}"
+            data-ln-max-hint="${lnMaxHint}">
+        <label for="destination">Destination</label>
+        <div class="scan-row">
+          <input type="text" id="destination" name="destination" placeholder="bolt11 · noffer · Ark address · onchain address"
                  autocomplete="off" required data-destination />
-        </label>
+          ${args.canScan ? html`<button type="button" data-scan>Scan QR</button>` : ''}
+        </div>
+        <p class="bad" data-dest-error hidden></p>
         <p class="muted" data-rail-hint>Paste an invoice, noffer, Ark address, or onchain address.</p>
         <label data-amount-row>
           Amount (sats)
@@ -233,6 +248,14 @@ export function sendView(args: {
         </p>
         <button type="submit">Review</button>
       </form>
+      ${args.canScan
+        ? html`
+            <dialog class="scan" data-scan-dialog>
+              <video data-scan-video playsinline muted></video>
+              <p class="muted">Point the camera at an invoice, noffer, Ark address, or onchain address.</p>
+              <button type="button" data-scan-cancel>Cancel</button>
+            </dialog>`
+        : ''}
 
       <h2>Refresh</h2>
       <p class="muted">
@@ -283,9 +306,9 @@ export function sendConfirmView(args: {
     current: 'send',
     body: html`
       <h2>${args.title}</h2>
-      <table>
+      <table class="review">
         ${args.rows.map(
-          (r) => html`<tr><th style="width:14em">${r.label}</th><td class="num">${r.value}</td></tr>`,
+          (r) => html`<tr><th>${r.label}</th><td class="num">${r.value}</td></tr>`,
         )}
       </table>
       ${args.note ? html`<p class="muted">${args.note}</p>` : ''}
@@ -361,7 +384,7 @@ export function submittedView(args: { title: string; lines: RawHtml }): RawHtml 
 }
 
 // Client-side rail detection + Max button. Authoritative classification still
-// happens server-side on submit (src/send.ts); this is only to show the right
+// happens server-side on submit (src/destination.ts); this is only to show the right
 // affordance as the operator types. Heuristic by prefix: lnbc/lntb = LN,
 // ark1/tark1 = Ark, else onchain.
 const SEND_SCRIPT = `<script>
@@ -378,6 +401,7 @@ const SEND_SCRIPT = `<script>
   var arkMax = parseInt(form.getAttribute('data-ark-max') || '0', 10);
   var arkLeftover = parseInt(form.getAttribute('data-ark-leftover') || '0', 10);
   var offboardMax = parseInt(form.getAttribute('data-offboard-max') || '0', 10);
+  var lnMax = parseInt(form.getAttribute('data-ln-max') || '0', 10);
   function rail(v) {
     var s = (v || '').trim().toLowerCase();
     if (!s) return null;
@@ -414,9 +438,10 @@ const SEND_SCRIPT = `<script>
       amountRow.style.display = '';
       // Fixed-price offers need no amount; the server requires it otherwise.
       amount.required = false;
-      maxBtn.style.display = 'none';
+      maxBtn.style.display = lnMax > 0 ? '' : 'none';
+      maxBtn.dataset.fill = String(lnMax);
       railHint.textContent = 'CLINK offer (noffer) — enter an amount (required unless the offer is fixed-price). Resolved to a Lightning invoice.';
-      feeHint.textContent = '';
+      feeHint.textContent = form.getAttribute('data-ln-max-hint');
       return;
     }
     amountRow.style.display = '';
@@ -445,11 +470,76 @@ const SEND_SCRIPT = `<script>
   // drain) sets it, because offboard MUST omit the amount for a true drain (a
   // numeric "max" would be treated as gross and leave a fee-sized change vtxo).
   amount.addEventListener('input', function () { maxFlag.value = ''; });
-  dest.addEventListener('input', function () { maxFlag.value = ''; update(); });
+  dest.addEventListener('input', function () { maxFlag.value = ''; complain(''); update(); });
   maxBtn.addEventListener('click', function () {
     if (maxBtn.dataset.fill) amount.value = maxBtn.dataset.fill;
     maxFlag.value = '1';
   });
+
+  // --- Scanned codes and pasted URIs: the server says what they are, and the
+  // form is filled in with the bare destination and the amount asked for.
+  var destError = form.querySelector('[data-dest-error]');
+  var filledAmount = '';
+  function complain(msg) { destError.textContent = msg; destError.hidden = !msg; }
+  function fill(text) {
+    return fetch('/send/parse', { method: 'POST', body: new URLSearchParams({ destination: text }) })
+      .then(function (res) { return res.json(); })
+      .then(function (p) {
+        if (!p.ok) { complain(p.reason); return null; }
+        dest.value = p.destination;
+        // An amount the last code asked for doesn't carry over to this one.
+        if (p.amountSats || amount.value === filledAmount) amount.value = p.amountSats || '';
+        filledAmount = p.amountSats ? amount.value : '';
+        maxFlag.value = '';
+        complain('');
+        update();
+        return p;
+      })
+      .catch(function () { complain('Could not read that — the wallet did not answer.'); return null; });
+  }
+  dest.addEventListener('paste', function () {
+    setTimeout(function () { if (dest.value.indexOf(':') > 0) fill(dest.value); }, 0);
+  });
+
+  var scanBtn = form.querySelector('[data-scan]');
+  if (scanBtn) {
+    var dialog = document.querySelector('[data-scan-dialog]');
+    var video = dialog.querySelector('[data-scan-video]');
+    var scan = null;
+    var cameraError = function (err) {
+      if (err && err.name === 'NotAllowedError') return 'No camera permission — allow the camera for Tender in the browser, or in the app settings on a phone.';
+      if (err && err.name === 'NotFoundError') return 'No camera found.';
+      return 'The camera did not start: ' + (err && err.message || err);
+    };
+    scanBtn.addEventListener('click', function () {
+      var mine = scan = new AbortController();
+      complain('');
+      dialog.showModal();
+      import('/assets/qr-scan.js')
+        .then(function (m) { return m.scanQr(video, mine.signal); })
+        .then(function (text) {
+          if (mine.signal.aborted) return;
+          dialog.close();
+          return fill(text).then(function (p) {
+            if (!p) return;
+            // An invoice leaves nothing to type, so go on to the review page
+            // (no money moves there); an address still needs its amount.
+            if (!p.needsAmount) form.requestSubmit();
+            else if (!p.amountSats) amount.focus();
+          });
+        })
+        .catch(function (err) {
+          if (mine.signal.aborted) return;
+          dialog.close();
+          complain(cameraError(err));
+        });
+    });
+    // Cancel, Esc, a finished scan and leaving the page all end here, and the
+    // camera goes off with the abort.
+    dialog.addEventListener('close', function () { if (scan) scan.abort(); });
+    dialog.querySelector('[data-scan-cancel]').addEventListener('click', function () { dialog.close(); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden && dialog.open) dialog.close(); });
+  }
   update();
 })();
 </script>`

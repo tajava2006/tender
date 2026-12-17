@@ -21,7 +21,11 @@ import {
   storeVtxoWithProofs,
 } from '../../src/exit/vault'
 import { ChainTxType } from '@arkade-os/sdk'
+import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure'
+import { nofferEncode, OfferPriceType } from '../../src/clink/nip19_offer'
+import { decryptContent, encryptContent } from '../../src/nostr/crypto'
 import {
+  INVOICE_2000_SAT,
   emptyBalance,
   makeArkProviderStub,
   makeSwrCaches,
@@ -420,6 +424,67 @@ describe('web server', () => {
     expect(count?.c).toBe(0)
   })
 
+  test('POST /send (review) takes a bitcoin: URI, with its amount', async () => {
+    const form = new FormData()
+    form.set('destination', 'BITCOIN:BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4?amount=0.00005')
+    const res = await fetch(`${base}/send`, { method: 'POST', body: form })
+    expect(res.status).toBe(200)
+    const body = await res.text()
+    expect(body).toContain('5,000 sats')
+    expect(body).toContain('name="destination" value="bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"')
+    expect(body).toContain('name="amount" value="5000"')
+  })
+
+  test('a destination that is none is refused at review and at confirm', async () => {
+    for (const path of ['/send', '/send/confirm']) {
+      const body = new URLSearchParams({ destination: 'https://example.com', amount: '5000' })
+      const res = await fetch(`${base}${path}`, { method: 'POST', body })
+      expect(res.status).toBe(400)
+      expect(await res.text()).toContain('not an invoice')
+    }
+    expect(temp.db.query<{ c: number }, []>(`SELECT COUNT(*) AS c FROM offboards`).get()?.c).toBe(0)
+  })
+
+  test('POST /send/parse says what a scanned code is', async () => {
+    const parse = async (destination: string) =>
+      (await fetch(`${base}/send/parse`, { method: 'POST', body: new URLSearchParams({ destination }) })).json()
+    expect(await parse('bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=0.00005')).toEqual({
+      ok: true,
+      rail: 'onchain',
+      destination: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4',
+      needsAmount: true,
+      amountSats: 5000,
+    })
+    expect(await parse('nonsense')).toMatchObject({ ok: false })
+  })
+
+  test('the scanner: a button and a script where the host has one', async () => {
+    const without = await (await fetch(`${base}/send`)).text()
+    expect(without).not.toContain('<dialog')
+    expect((await fetch(`${base}/assets/qr-scan.js`)).status).toBe(404)
+
+    const withScanner = startWebServer({
+      cfg: CFG,
+      db: temp.db,
+      state: readyState(),
+      sseHub: new SseHub(),
+      outbox: STUB_OUTBOX,
+      bootReady: async () => {},
+      qrScanner: async () => 'export const scanQr = 1',
+    })
+    try {
+      const page = await (await fetch(`${withScanner.url}/send`)).text()
+      expect(page).toContain('<dialog')
+      // A quote lost in the template literal takes the whole form's script down.
+      for (const [, script] of page.matchAll(/<script>([\s\S]*?)<\/script>/g)) expect(() => new Function(script!)).not.toThrow()
+      const js = await fetch(`${withScanner.url}/assets/qr-scan.js`)
+      expect(js.headers.get('content-type')).toContain('text/javascript')
+      expect(await js.text()).toBe('export const scanQr = 1')
+    } finally {
+      await withScanner.stop()
+    }
+  })
+
   test('POST /send (review) lightning shows amount + fee + total', async () => {
     const invoice =
       'lnbc2500u1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpuaztrnwngzn3kdzw5hydlzf03qdgm2hdq27cqv3agm2awhz5se903vruatfhq77w3ls4evs3ch9zw97j25emudupq63nyw24cg27h2rspfj9srp'
@@ -433,6 +498,74 @@ describe('web server', () => {
     expect(body).toContain('5 sats')
     expect(body).toContain('Total leaving wallet')
     expect(body).toContain('250,005 sats')
+  })
+
+  // The payee's side of a noffer: remembers what it was asked for and answers
+  // with the 2,000-sat invoice whatever that was.
+  const payee = () => {
+    const key = generateSecretKey()
+    const asked: unknown[] = []
+    let deliver: ((e: Event) => void) | undefined
+    const pool = {
+      subscribeMany: (_r: string[], _f: unknown, h: { onevent: (e: Event) => void }) => {
+        deliver = h.onevent
+        return { close: () => {} }
+      },
+      publish: (_r: string[], e: Event) => {
+        asked.push(JSON.parse(decryptContent('nip44_v2', key, e.pubkey, e.content)).amount_sats)
+        const content = encryptContent('nip44_v2', key, e.pubkey, JSON.stringify({ bolt11: INVOICE_2000_SAT }))
+        deliver?.(finalizeEvent({ kind: 21001, created_at: 0, tags: [], content }, key))
+        return [Promise.resolve('ok')]
+      },
+    }
+    const noffer = (priceType: OfferPriceType) =>
+      nofferEncode({ pubkey: getPublicKey(key), relay: 'wss://relay.example', offer: 'o', priceType })
+    return { asked, noffer, pool: pool as unknown as import('nostr-tools/pool').SimplePool }
+  }
+  const coin = (value: number) =>
+    ({ txid: 'aa'.repeat(32), vout: 0, value, isSpent: false, isSwept: false, isUnrolled: false, expiresAt: new Date(Date.now() + 20 * 86_400_000) }) as never
+  const reviewNoffer = async (coins: number[], fields: Record<string, string>, priceType = OfferPriceType.Spontaneous) => {
+    const p = payee()
+    const state = readyState()
+    if (state.current.mode !== 'ready') throw new Error('unreachable')
+    state.current.pool = p.pool
+    state.current.wallet = makeWalletStub({ balance: emptyBalance({ available: 0 }), address: 'tark1stub', vtxos: coins.map(coin) })
+    const web = startWebServer({ cfg: CFG, db: temp.db, state, sseHub: new SseHub(), outbox: STUB_OUTBOX, bootReady: async () => {} })
+    try {
+      const body = new URLSearchParams({ destination: p.noffer(priceType), ...fields })
+      return { text: await (await fetch(`${web.url}/send`, { method: 'POST', body })).text(), asked: p.asked }
+    } finally {
+      await web.stop()
+    }
+  }
+
+  test('noffer Max asks for the amount that empties the wallet now, not the one the page filled in', async () => {
+    // 2,001 = 2,000 + the 1-sat fee.
+    const { text, asked } = await reviewNoffer([1_200, 801], { amount: '1234', max: '1' })
+    expect(asked).toEqual([2_000])
+    expect(text).toContain('2,001 sats')
+    expect(text).toContain('This is the whole balance')
+    expect(text).toContain('<table class="review">')
+  })
+
+  test('noffer Max refuses to strand sub-dust, before asking the payee for anything', async () => {
+    const { text, asked } = await reviewNoffer([2_001, 100], { amount: '2000', max: '1' })
+    expect(text).toContain('Max is disabled: 100 sats')
+    expect(asked).toEqual([])
+  })
+
+  test('a fixed-price offer sets its own amount, Max or not', async () => {
+    const { text, asked } = await reviewNoffer([9_000], { amount: '', max: '1' }, OfferPriceType.Fixed)
+    expect(asked).toEqual([undefined])
+    expect(text).toContain('2,001 sats')
+    expect(text).not.toContain('This is the whole balance')
+  })
+
+  test('an offer that prices itself is reviewed at its own amount, and is no drain', async () => {
+    const { text, asked } = await reviewNoffer([9_000], { amount: '', max: '1' }, OfferPriceType.Variable)
+    expect(asked).toEqual([8_999])
+    expect(text).toContain('2,001 sats')
+    expect(text).not.toContain('This is the whole balance')
   })
 
   test('POST /send/confirm onchain records a pending offboard and acks', async () => {

@@ -4,45 +4,19 @@ import {
   isSubdust,
   isVtxoExpiringSoon,
   isVtxoSpent,
-  isValidArkAddress,
   type ExtendedVirtualCoin,
   type OperatorInfo,
 } from '@arkade-os/sdk'
 import { getJson } from './atomic/http'
-import { sendFeeSats } from 'arkswap-core'
+import { lnDrainInvoiceSat, sendFeeSats } from 'arkswap-core'
 import { decodeInvoice } from './lib/bolt11'
 import { decode as decodeBolt11 } from 'light-bolt11-decoder'
 
-// Pure send-side logic shared by the web routes and views: destination → rail
-// classification, VTXO bucketing (rail-aware availability), and the
-// onchain-output fee preview. The actual rail calls (wallet.send /
+// Pure send-side logic shared by the web routes and views: VTXO bucketing
+// (rail-aware availability) and the fee previews. What a destination is and
+// which rail pays it is destination.ts. The actual rail calls (wallet.send /
 // swaps.sendLightningPayment / Ramps.offboard) live in the route handlers —
 // see SEND_DESIGN.md for the why behind the three rails.
-
-// 'clink' is a noffer (CLINK Offers): not a payment rail of its own, but a
-// deferred bolt11 source — the review step resolves it to an invoice and then
-// pays it over Lightning. See SEND_DESIGN.md §9.
-export type Rail = 'lightning' | 'ark' | 'onchain' | 'clink'
-
-/**
- * Classify a pasted destination. Order matters: noffer first (unambiguous
- * `noffer1` prefix), then bolt11 (an invoice is unambiguous), then Ark address,
- * else assume onchain — the offboard path validates the onchain address when it
- * decodes it, so we don't re-implement BTC address parsing here just for routing.
- */
-export function classifyDestination(raw: string): Rail | null {
-  const dest = raw.trim()
-  if (!dest) return null
-  if (dest.toLowerCase().startsWith('noffer1')) return 'clink'
-  try {
-    const decoded = decodeInvoice(dest)
-    if (decoded) return 'lightning'
-  } catch {
-    // not a bolt11 invoice — fall through
-  }
-  if (isValidArkAddress(dest)) return 'ark'
-  return 'onchain'
-}
 
 /**
  * The reads the /send breakdown needs, fetched together. The preview asks
@@ -188,6 +162,33 @@ export function offboardDustChange(
     candidate = next
   }
   return { changeSat, maxKeepingChangeSat: candidate > 0 ? candidate : null }
+}
+
+/**
+ * The invoice amount that empties the wallet over Lightning (it + arkswapd's
+ * fee = every spendable sat), or why there is none. Like the Ark Max it exists
+ * only when nothing would be stranded: a swap can't spend sub-dust/swept coins.
+ */
+export function lnMax(buckets: VtxoBuckets, feePercent: number | null): { sat: number } | { reason: string } {
+  const leftover = buckets.subdustSat + buckets.recoverableSat
+  if (leftover > 0) {
+    return {
+      reason:
+        `Max is disabled: ${leftover.toLocaleString()} sats of sub-dust/swept funds exist and a Lightning send would strand them. ` +
+        'Refresh first, or enter an amount to send spendable funds only.',
+    }
+  }
+  if (buckets.spendableSat === 0) return { reason: 'Nothing to send.' }
+  if (feePercent === null) return { reason: 'Max is unavailable: the Lightning fee is not known right now.' }
+  const sat = lnDrainInvoiceSat(buckets.spendableSat, feePercent)
+  if (sat === null) {
+    return {
+      reason:
+        `No Max at ${buckets.spendableSat.toLocaleString()} sats: no amount plus its ${feePercent}% fee (rounded up) comes to exactly that, ` +
+        "and one leftover sat can't stay behind.",
+    }
+  }
+  return { sat }
 }
 
 export interface LnPreview {

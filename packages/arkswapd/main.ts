@@ -9,6 +9,7 @@ import { checkConfigFiles, ConfigError, loadConfig, type ArkswapdConfig } from '
 import { startHttp } from './http.ts'
 import { LndClient } from './lnd/client.ts'
 import { InternalLightning } from './lnd/internal.ts'
+import { LndLiveness } from './lnd/liveness.ts'
 import { probeLnd } from './lnd/probe.ts'
 import { createLogger } from './log.ts'
 import { probeUntilAnswered } from './probe.ts'
@@ -96,7 +97,9 @@ const info = async () => {
     throw new HttpError(503, `arkd unreachable: ${(e as Error).message}`)
   }
 }
-const server = startHttp(config, log, { send, receive, push, info })
+const liveness = new LndLiveness({ lnd, log, onDown: () => push.closeAll() })
+liveness.start()
+const server = startHttp(config, log, { send, receive, push, info, available: () => liveness.up })
 // Renew a float coin while it can still fund a VHTLC receive with room to
 // spare (floatRenewThresholdSecs): under that life it funds nothing ≥ 330, and
 // a float whose coins share a batch would refuse every such receive at once.
@@ -184,6 +187,7 @@ const shutdown = (reason: string, code = 0) => {
   stopping = true
   log.info(`${reason}: shutting down`)
   scanner.stop()
+  liveness.stop()
   onchain?.stop()
   admin.stop()
   server.stop(true)

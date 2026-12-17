@@ -24,7 +24,7 @@ import {
 import { lnPaymentIsDead } from '../cancel_gate.ts'
 import type { SwapKnobs } from '../config.ts'
 import { hrpOf, type ArkSigner } from '../ark/signer.ts'
-import type { LndClient } from '../lnd/client.ts'
+import { LndError, type LndClient } from '../lnd/client.ts'
 import type { Logger } from '../log.ts'
 import { sameInvoice } from '../lnd/internal.ts'
 import { maxCltvBlocks, sendWindowSecs } from '../send_window.ts'
@@ -117,6 +117,7 @@ export class SendService {
     const { signer, store, knobs } = this.d
 
     const decoded = await this.d.lnd.decodeInvoice(invoice).catch((e: Error) => {
+      if (e instanceof LndError && e.unreachable) throw e
       throw badRequest(`invalid invoice: ${e.message}`)
     })
     const a = decoded.valueSat

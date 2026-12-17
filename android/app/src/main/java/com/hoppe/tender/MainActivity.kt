@@ -16,6 +16,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -38,6 +39,7 @@ class MainActivity : Activity() {
     private var origin: String? = null
     private var pendingDownload: File? = null
     private var pendingChooser: ValueCallback<Array<Uri>>? = null
+    private var pendingCamera: PermissionRequest? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,7 +51,7 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS_PERMISSION)
         }
         if (!HostService.isRunning) {
             Prefs.setAutostart(this, true)
@@ -78,6 +80,21 @@ class MainActivity : Activity() {
         if (nm.getNotificationChannel(HostService.CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
         if (nm.activeNotifications.any { it.id == HostService.NOTIFICATION_ID }) return
         startForegroundService(Intent(this, HostService::class.java))
+    }
+
+    // A WebView goes on calling its page visible after the activity has left
+    // the screen, so the QR scanner, which stops when its page is hidden, kept
+    // the camera on. These tell the page. They touch this view only: the
+    // engine's WebView belongs to the service and runs on. Not onPause, which
+    // also fires under the camera permission dialog.
+    override fun onStart() {
+        super.onStart()
+        web.onResume()
+    }
+
+    override fun onStop() {
+        web.onPause()
+        super.onStop()
     }
 
     override fun onPause() {
@@ -142,6 +159,7 @@ class MainActivity : Activity() {
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 HostLog.append(this@MainActivity, "ui: renderer gone (crash=${detail.didCrash()}) — new view")
                 if (view === web) {
+                    pendingCamera = null
                     root.removeView(web)
                     web.destroy()
                     web = newWebView()
@@ -156,6 +174,25 @@ class MainActivity : Activity() {
             override fun onConsoleMessage(m: ConsoleMessage): Boolean {
                 HostLog.append(this@MainActivity, "ui ${m.messageLevel()} ${m.message()}")
                 return true
+            }
+
+            // getUserMedia from the Send tab's QR scanner. Only our own page
+            // gets the camera, and only the camera; Android's permission for
+            // the app is asked for on the first scan.
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val ours = origin != null && request.origin.toString().trimEnd('/') == origin
+                val camera = request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                if (!ours || !camera) return request.deny()
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    return request.grant(request.resources)
+                }
+                pendingCamera?.deny()
+                pendingCamera = request
+                requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION)
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (pendingCamera === request) pendingCamera = null
             }
 
             // <input type="file"> (the /setup restore): the system picker.
@@ -176,6 +213,15 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != CAMERA_PERMISSION) return
+        val request = pendingCamera ?: return
+        pendingCamera = null
+        // Denied (or the dialog dismissed): the page hears NotAllowedError and says so.
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) request.grant(request.resources) else request.deny()
     }
 
     private fun loadWhenReady() {
@@ -257,5 +303,7 @@ class MainActivity : Activity() {
     companion object {
         private const val SAVE_REQUEST = 1
         private const val CHOOSE_REQUEST = 2
+        private const val NOTIFICATIONS_PERMISSION = 1
+        private const val CAMERA_PERMISSION = 2
     }
 }

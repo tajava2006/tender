@@ -26,6 +26,7 @@ interface SocketData {
 
 export class PushHub {
   private readonly byId = new Map<string, Set<ServerWebSocket<SocketData>>>()
+  private readonly sockets = new Set<ServerWebSocket<SocketData>>()
 
   constructor(private readonly currentStatus: (id: string) => string | undefined) {}
 
@@ -34,6 +35,11 @@ export class PushHub {
     if (!sockets) return
     const msg = JSON.stringify({ event: 'update', channel: CHANNEL, args: [{ id, status }] })
     for (const ws of sockets) ws.send(msg)
+  }
+
+  /** Hang up on everyone (we can't do swaps): a client reads a dead socket as arkswapd down. */
+  closeAll(): void {
+    for (const ws of [...this.sockets]) ws.close(1013, 'try again later')
   }
 
   subscriberCount(id: string): number {
@@ -45,6 +51,9 @@ export class PushHub {
   }
 
   readonly websocket: WebSocketHandler<SocketData> = {
+    open: (ws) => {
+      this.sockets.add(ws)
+    },
     message: (ws, raw) => {
       let msg: { op?: unknown; channel?: unknown; args?: unknown }
       try {
@@ -82,6 +91,7 @@ export class PushHub {
       }
     },
     close: (ws) => {
+      this.sockets.delete(ws)
       for (const id of [...ws.data.ids]) this.drop(ws, id)
     },
   }

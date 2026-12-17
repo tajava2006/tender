@@ -29,6 +29,7 @@ mkdir -p "$OUT"
 # Same tree, same node_modules, same overrides as the desktop: one core.
 (cd "$ROOT" && bun build src/host/worker.ts --target browser --format esm --outfile "android/$OUT/worker.js" >/dev/null)
 (cd "$ROOT" && bun build src/host/worker_page.ts --target browser --format esm --outfile "android/$OUT/host.js" >/dev/null)
+(cd "$ROOT" && bun build src/web/client/qr_scan.ts --target browser --format esm --outfile "android/$OUT/qr-scan.js" >/dev/null)
 # The SDK's crypto pins must be one copy (CLAUDE.md, "single instance"). A
 # node_modules from before the overrides can keep an old nested copy that the
 # lockfile no longer lists — bun install leaves it there, and the bundler takes

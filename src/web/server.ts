@@ -63,7 +63,6 @@ import {
   sweepStatusLine,
 } from './views/exit_detail'
 import { buildExitStepper, probeExitStep } from '../exit/stepper'
-import { nofferDecode, OfferPriceType } from '../clink/nip19_offer'
 import { requestNofferInvoice, clinkErrorMessage } from '../clink/send'
 import type { OutboxWatcher } from '../nostr/outbox'
 import type { NotifyFn } from '../nostr/notifier'
@@ -100,10 +99,11 @@ import {
 } from './views/send'
 import { qrSvg } from './qr'
 import { DustChangeError, Ramps } from '@arkade-os/sdk'
+import { parseDestination, type ParsedDestination } from '../destination'
 import {
-  classifyDestination,
   classifyVtxos,
   lightningPreview,
+  lnMax,
   arkswapdFeePercent,
   type LnPreview,
   offboardDustChange,
@@ -235,6 +235,8 @@ export interface WebServerDeps {
   serverOverrides: () => ServerOverrides
   /** Ark server / arkswapd / chain data reachability — the dashboard's services panel. */
   infra?: InfraHealth
+  /** The QR scanner script (Platform.qrScanner). Absent: no Scan button. */
+  qrScanner?: () => Promise<string>
 }
 
 /** The UI as a fetch handler; the host decides how requests reach it. */
@@ -262,6 +264,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
     bootReady,
     startAccount,
     openImage,
+    qrScanner,
     lostAccount,
     notify,
     validateServer = validateServerSet,
@@ -363,6 +366,18 @@ export function createWebApp(deps: WebServerDeps): WebApp {
     const n = Number.parseInt(s, 10)
     if (!Number.isFinite(n) || n <= 0 || String(n) !== s) return null
     return n
+  }
+
+  // Every destination goes through here: the Send form, a scan, the confirm.
+  // Only a combined QR needs to know the Ark server's key, so only that waits
+  // for it — and with the server not answering, the QR's other halves do.
+  const readDestination = async (ready: Extract<AppState, { mode: 'ready' }>, raw: string): Promise<ParsedDestination> => {
+    let arkSigner: string | undefined
+    if (/[?&]ark=/i.test(raw)) {
+      const info = ready.caches.sendData.snapshot().value?.arkInfo ?? (await ready.arkProvider.getInfo().catch(() => null))
+      arkSigner = info?.signerPubkey
+    }
+    return parseDestination(raw, { network: cfg.network, lightning: ready.lightning !== undefined, arkSigner })
   }
 
   // Re-render the offboards fragment to every open tab. Called after a row is
@@ -1288,6 +1303,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
             sendView({
               value,
               offboards: listRecentOffboards(db),
+              canScan: qrScanner !== undefined,
             }),
           )
         },
@@ -1301,28 +1317,29 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           if (!r.ok) return r.response
           const ready = r.ready
           const form = await req.formData()
-          const destination = (form.get('destination') ?? '').toString().trim()
-          const amountRaw = (form.get('amount') ?? '').toString()
+          const parsed = await readDestination(ready, (form.get('destination') ?? '').toString())
+          if (!parsed.ok) return sendError('send', parsed.reason)
+          const { rail, destination } = parsed
+          // A bitcoin: URI's own amount stands in for one left blank.
+          const amountRaw = (form.get('amount') ?? '').toString().trim() || String(parsed.amountSats ?? '')
           const isMax = (form.get('max') ?? '').toString() === '1'
-
-          const rail = classifyDestination(destination)
-          if (!rail) return sendError('send', 'destination is required')
 
           if (rail === 'clink') {
             // Resolve the noffer to a bolt11, then fold into the LN confirm
             // path (SEND_DESIGN §9). Amount is required unless the offer is
-            // fixed-price; we decode to learn that.
-            let pointer
-            try {
-              pointer = nofferDecode(destination)
-            } catch (err) {
-              return sendError('clink', `invalid noffer: ${errMsg(err)}`)
-            }
+            // fixed-price.
             let amountSats: number | undefined
-            if (pointer.priceType !== OfferPriceType.Fixed) {
-              const a = parseSats(amountRaw)
-              if (a === null) return sendError('clink', 'amount is required for this offer (sats)')
-              amountSats = a
+            if (parsed.needsAmount) {
+              if (isMax) {
+                // Counted again now: the page's number may be from before a payment.
+                const max = await currentLnMax(ready)
+                if ('reason' in max) return sendError('clink', max.reason)
+                amountSats = max.sat
+              } else {
+                const a = parseSats(amountRaw)
+                if (a === null) return sendError('clink', 'amount is required for this offer (sats)')
+                amountSats = a
+              }
             }
             let result = await requestNofferInvoice({ pool: ready.pool, noffer: destination, amountSats })
             // code 3 (expired/moved) with a forwarding `latest` → retry once.
@@ -1333,6 +1350,8 @@ export function createWebApp(deps: WebServerDeps): WebApp {
 
             const clinkPreview = await previewInvoice(ready, result.bolt11)
             if (typeof clinkPreview === 'string') return sendError('clink', `offer invoice: ${clinkPreview}`)
+            // A variable offer may price itself away from what was asked.
+            const drains = isMax && clinkPreview.amountSats === amountSats
             return htmlResponse(
               sendConfirmView({
                 title: 'CLINK offer (Lightning)',
@@ -1344,7 +1363,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
                   { label: 'Description', value: clinkPreview.description || '—' },
                   ...lnFeeRows(clinkPreview),
                 ],
-                note: `Resolved from a CLINK noffer to a Lightning invoice. Confirm pays the invoice. ${lnRailNote(clinkPreview)}`,
+                note: `Resolved from a CLINK noffer to a Lightning invoice. Confirm pays the invoice. ${drains ? LN_DRAIN_NOTE : lnRailNote(clinkPreview)}`,
               }),
             )
           }
@@ -1433,6 +1452,28 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           )
         },
       },
+      // What a scanned QR (or a pasted URI) is, for the Send form to fill
+      // itself in with. Reads only.
+      '/send/parse': {
+        POST: async (req) => {
+          const csrf = csrfGuard(req)
+          if (csrf) return csrf
+          const r = requireReady()
+          if (!r.ok) return r.response
+          const form = await req.formData()
+          return Response.json(await readDestination(r.ready, (form.get('destination') ?? '').toString()))
+        },
+      },
+      '/assets/qr-scan.js': {
+        GET: async (req) => {
+          const g = readGuard(req)
+          if (g) return g
+          if (!qrScanner) return new Response('Not Found', { status: 404 })
+          return new Response(await qrScanner(), {
+            headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' },
+          })
+        },
+      },
       '/send/confirm': {
         // Execute the reviewed send. Re-classify the destination (don't trust
         // the round-trip) and run the rail: Ark/LN block (instant–seconds),
@@ -1444,12 +1485,11 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           if (!r.ok) return r.response
           const ready = r.ready
           const form = await req.formData()
-          const destination = (form.get('destination') ?? '').toString().trim()
+          const parsed = await readDestination(ready, (form.get('destination') ?? '').toString())
+          if (!parsed.ok) return sendError('send', parsed.reason)
+          const { rail, destination } = parsed
           const amountRaw = (form.get('amount') ?? '').toString()
           const isMax = (form.get('max') ?? '').toString() === '1'
-
-          const rail = classifyDestination(destination)
-          if (!rail) return sendError('send', 'destination is required')
 
           if (rail === 'lightning') {
             let decoded
@@ -1811,6 +1851,20 @@ async function previewInvoice(ready: { lightning?: LightningRails }, invoice: st
   if (!preview.amountSats || preview.amountSats <= 0) return '0-amount invoices are not supported'
   return preview
 }
+
+/** lnMax on the wallet as it is now, not the cached page's. */
+async function currentLnMax(ready: { lightning?: LightningRails; wallet: Wallet; arkProvider: RestArkProvider }): Promise<ReturnType<typeof lnMax>> {
+  if (!ready.lightning) return { reason: 'this wallet has no Lightning rail configured' }
+  const [info, vtxos, feePercent] = await Promise.all([
+    ready.arkProvider.getInfo(),
+    ready.wallet.getVtxos({ withRecoverable: true }),
+    arkswapdFeePercent(ready.lightning.arkswapdUrl).catch(() => null),
+  ])
+  return lnMax(classifyVtxos(vtxos, info.dust), feePercent)
+}
+
+const LN_DRAIN_NOTE =
+  'This is the whole balance: nothing comes back as change. If it is refused, some coins are too close to expiry to fund a swap — Refresh, then try again. If the payment fails, the funds come back.'
 
 function lnFeeRows(p: LnPreview): Array<{ label: string; value: string }> {
   return [

@@ -53,6 +53,10 @@ src/
                                baselines — no backfill), own-boarding-input
                                sweep suppression, esplora-confirmed settles
   wallet.ts                  — privateKey → SingleKey → Wallet (in-memory repos)
+  destination.ts             — parseDestination: typed / pasted / scanned text
+                               (bolt11, noffer, Ark, onchain, lightning:,
+                               BIP-21 with ark= / lightning=) → one bare
+                               destination + rail, or why not
   boarding_reads.ts          — the wallet's on-chain deposit reads made
                                lenient: an unreadable chain answers no
                                deposits, so settle/refresh, balance, boot and
@@ -125,7 +129,8 @@ src/
   host/                      — the hosts' glue. Desktop: bun_config.ts
                                (data/config.json discovery, dbPath),
                                bun_db.ts (bun:sqlite file + WAL), bun_web.ts
-                               (Bun.serve over the core's fetch). Android:
+                               (Bun.serve over the core's fetch),
+                               bun_assets.ts (bundles the QR scanner). Android:
                                worker.ts (the worker entry: WasmDb on OPFS,
                                Platform, "Starting…" until the core is up,
                                reports the account to the service's
@@ -225,6 +230,9 @@ src/
                                Bun's native routes (test/unit/router.test.ts
                                compares the two); seeOther = relative 303
     qr.ts                    — `qr` package wrapper (SVG)
+    client/qr_scan.ts        — the Send tab's camera QR reader; the only
+                               bundled browser script (Platform.qrScanner →
+                               /assets/qr-scan.js)
     views/                   — server-rendered pages incl. setup.ts,
                                degraded.ts, exit.ts + exit_detail.ts,
                                backup.ts (the Backup tab: POST
@@ -252,6 +260,8 @@ packages/                    — bun workspace packages (root package.json `work
                                strict JSON config (unknown keys fail boot). See
                                packages/arkswapd/README.md; float.ts renews its
                                own float, onchain.ts enforces the VHTLC on chain,
+                               lnd/liveness.ts makes it look down to wallets while
+                               LND doesn't answer,
                                lnd/internal.ts settles one user paying another's
                                invoice on the two rows (no Lightning)
 android/                     — the Android host (APP_DESIGN.md): Gradle

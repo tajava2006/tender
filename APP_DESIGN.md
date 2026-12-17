@@ -182,8 +182,24 @@ export interface Platform {
   readOverrides(): ConfigOverrides // the override file as it reads right now
   openDb(): Db                     // sync, host pragmas set; createBridge runs initSchema
   WebSocket: typeof WebSocket      // §7.2; desktop: PingableWebSocket
+  qrScanner(): Promise<string>     // the Send tab's scanner script, bundled
 }
 ```
+
+`qrScanner` hands over `src/web/client/qr_scan.ts` as one browser module. The
+desktop bundles it with `Bun.build` on the first scan (`src/host/bun_assets.ts`);
+on Android `build.sh` puts it in the assets as `qr-scan.js` and the worker
+fetches it from there. Importing the decoder into the core as text doesn't
+work: the core already uses `qr` as code, and Bun's bundler then gives both
+imports the same one of the two (seen with Bun 1.4.5).
+
+The camera itself is the page's `getUserMedia`, which needs a secure context;
+`http://127.0.0.1` is one. In the app `MainActivity.onPermissionRequest` grants
+it to our own origin only, video only, and asks for Android's `CAMERA`
+permission on the first scan. `MainActivity` pauses its WebView in `onStop`:
+without that the page still counts as visible in the background, and the
+scanner would keep the camera on. The camera is declared optional, so the app still
+installs on a device without one.
 
 `Config` carries what the core reads: network, Ark server, esplora, relays,
 and `httpBind`/`httpPort` for the CSRF/Host guards. It has no `dbPath`; a
