@@ -131,7 +131,7 @@ export function makeSwrCaches(wallet: Wallet, balance: WalletBalance): SwrCaches
     balance: new AsyncCache({ label: 'test-balance', fetcher: () => wallet.getBalance() }),
     sendData: new AsyncCache<SendData>({
       label: 'test-send-data',
-      fetcher: async () => ({ arkInfo: {} as never, vtxos: [], lnFeePercent: 0.5 }),
+      fetcher: async () => ({ arkInfo: await makeArkProviderStub().getInfo(), vtxos: [], lnFeePercent: 0.5 }),
     }),
   }
   caches.balance.seed(balance)

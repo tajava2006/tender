@@ -14,12 +14,23 @@ const STYLES = `
   /* A wide table on a phone would widen the page, and the WebView then
      zooms the whole page out to fit it; it scrolls inside its own box. */
   @media (max-width: 640px) { table { display: block; overflow-x: auto; } }
+  /* What is about to be paid has to be readable without scrolling sideways:
+     an address or node key wraps instead. */
+  table.review { display: table; table-layout: fixed; }
+  table.review th { width: 34%; }
+  table.review td { overflow-wrap: anywhere; }
   button { padding: 0.4em 0.9em; cursor: pointer; font-size: 0.95em; border: 1px solid #ccc; background: white; border-radius: 4px; }
   button.danger { background: #f5f5f5; color: #c00; border-color: #c00; }
   button.danger:hover { background: #c00; color: white; }
   form { display: flex; flex-direction: column; gap: 0.6em; max-width: 420px; }
   form label { display: flex; flex-direction: column; gap: 0.2em; }
   input { padding: 0.5em; font-size: 1em; border: 1px solid #ccc; border-radius: 4px; }
+  .scan-row { display: flex; gap: 0.5em; }
+  .scan-row input { flex: 1; min-width: 0; }
+  dialog.scan { border: 1px solid #ccc; border-radius: 6px; padding: 1em; width: min(88vw, 420px); box-sizing: border-box; }
+  dialog.scan::backdrop { background: rgba(0, 0, 0, 0.6); }
+  /* Square and cropped to the centre: the part the scanner reads. */
+  dialog.scan video { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: #000; border-radius: 4px; }
   pre { background: #f6f6f6; padding: 1em; overflow-x: auto; white-space: pre-wrap; word-break: break-all; border-radius: 4px; }
   .muted { color: #888; font-size: 0.9em; }
   .ok { color: #155724; font-weight: 600; }

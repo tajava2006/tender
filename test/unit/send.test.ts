@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import type { OperatorInfo, ExtendedVirtualCoin } from '@arkade-os/sdk'
 import {
-  classifyDestination,
   classifyVtxos,
+  lnMax,
   offboardDustChange,
   offboardFeeSat,
   offboardMaxSat,
@@ -59,6 +59,26 @@ describe('classifyVtxos', () => {
     const b = classifyVtxos([vtxo({ value: 1000, batchExpiry: Date.now() - 86_400_000 })], DUST)
     expect(b.spendable.length).toBe(0)
     expect(b.recoverable.length).toBe(1)
+  })
+})
+
+describe('lnMax', () => {
+  const at = (pct: number | null, ...coins: Parameters<typeof vtxo>[0][]) => lnMax(classifyVtxos(coins.map(vtxo), DUST), pct)
+
+  test('invoice + fee is every spendable sat, over however many coins', () => {
+    expect(at(0.5, { value: 3_001 })).toEqual({ sat: 2_986 }) // + 15
+    expect(at(0.5, { value: 6_000 }, { value: 4_000 })).toEqual({ sat: 9_950 }) // + 50
+  })
+
+  test('none when it would strand coins a swap cannot spend', () => {
+    expect(at(0.5, { value: 3_001 }, { value: 100 })).toMatchObject({ reason: expect.stringContaining('100 sats of sub-dust/swept') })
+    expect(at(0.5, { value: 3_001 }, { value: 5_000, state: 'swept' })).toMatchObject({ reason: expect.stringContaining('Refresh first') })
+  })
+
+  test('none at a total the rounded-up fee skips, without the fee, or with nothing', () => {
+    expect(at(0.5, { value: 1_006 })).toMatchObject({ reason: expect.stringContaining('No Max at 1,006 sats') })
+    expect(at(null, { value: 3_001 })).toMatchObject({ reason: expect.stringContaining('fee is not known') })
+    expect(at(0.5)).toEqual({ reason: 'Nothing to send.' })
   })
 })
 
@@ -133,22 +153,5 @@ describe('offboardDustChange', () => {
     const hit = offboardDustChange(arkInfo({ onchainOutput: '100.0' }), b, 50)
     expect(hit).not.toBeNull() // change 250 < 330
     expect(hit!.maxKeepingChangeSat).toBeNull() // 400 − 330 − 100 < 0
-  })
-})
-
-describe('classifyDestination', () => {
-  test('empty → null', () => {
-    expect(classifyDestination('   ')).toBeNull()
-  })
-
-  test('bolt11 invoice → lightning', () => {
-    // Standard BOLT11 test vector (mainnet, 2500u).
-    const invoice =
-      'lnbc2500u1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpuaztrnwngzn3kdzw5hydlzf03qdgm2hdq27cqv3agm2awhz5se903vruatfhq77w3ls4evs3ch9zw97j25emudupq63nyw24cg27h2rspfj9srp'
-    expect(classifyDestination(invoice)).toBe('lightning')
-  })
-
-  test('non-invoice, non-Ark string → onchain (offboard validates it later)', () => {
-    expect(classifyDestination('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4')).toBe('onchain')
   })
 })

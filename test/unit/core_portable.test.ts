@@ -13,12 +13,12 @@ const BUILTIN = new RegExp(
 )
 
 describe('core: no Bun or Node builtins in the worker graph', () => {
-  // The Android worker and its page, as android/build.sh bundles them — the
-  // core and the storage adapter included.
-  test('src/host/worker.ts and worker_page.ts bundle for the browser without touching one', async () => {
+  // The Android worker, its page and the scanner script, as android/build.sh
+  // bundles them — the core and the storage adapter included.
+  test('worker.ts, worker_page.ts and the QR scanner bundle for the browser without touching one', async () => {
     const hits: string[] = []
     const result = await Bun.build({
-      entrypoints: ['src/host/worker.ts', 'src/host/worker_page.ts'],
+      entrypoints: ['src/host/worker.ts', 'src/host/worker_page.ts', 'src/web/client/qr_scan.ts'],
       format: 'esm',
       target: 'browser',
       plugins: [

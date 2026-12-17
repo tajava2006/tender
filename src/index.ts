@@ -3,6 +3,7 @@
 import './polyfills'
 
 import { createBridge } from './core'
+import { bunQrScanner } from './host/bun_assets'
 import { loadConfig, readOverridesFile } from './host/bun_config'
 import { openBunDb, openBunImage } from './host/bun_db'
 import { serveWeb } from './host/bun_web'
@@ -22,6 +23,7 @@ async function main(): Promise<void> {
     openDb: () => openBunDb(cfg.dbPath),
     openImage: openBunImage,
     WebSocket: PingableWebSocket,
+    qrScanner: bunQrScanner,
   })
 
   const web = serveWeb(cfg, bridge.fetch)

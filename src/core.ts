@@ -82,6 +82,13 @@ export interface Platform {
   knownAccount?: string | null
   /** The WebSocket class nostr-tools uses (desktop: PingableWebSocket). */
   WebSocket: typeof WebSocket
+  /**
+   * src/web/client/qr_scan.ts bundled for the browser, as one ES module. A
+   * host's job because the core can't bundle, and can't import the text of
+   * `qr` next to using it as code (Bun's bundler then hands one of the two
+   * to both).
+   */
+  qrScanner(): Promise<string>
 }
 
 export interface Bridge {
@@ -846,6 +853,7 @@ export async function createBridge(p: Platform): Promise<Bridge> {
     notify,
     serverOverrides,
     infra,
+    qrScanner: () => p.qrScanner(),
   })
 
   const stop = async (): Promise<void> => {
