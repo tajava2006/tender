@@ -41,6 +41,13 @@ in that same file.
 the paths that need them; it does not restart the process, which still has
 old swaps to settle and refund.
 
+While LND doesn't answer (stopped, locked, or its certificate changed — asked
+every 15 s, down after two misses), arkswapd looks down to a wallet: `init`, the
+fee rule and `/v1/ws` answer 503 and the open push sockets are closed, which is
+what turns the bridge's Services panel to "down". Status, fund, cancel and
+settle of existing swaps keep answering. The log says `lnd stopped answering`,
+then `lnd answers: taking swaps`.
+
 The API carries no authentication, and doesn't need it to be served in public:
 every call that moves money is gated by the protocol, not by who asks — `fund`
 pays only against a verified funding on arkd, `cancel` needs the funder's

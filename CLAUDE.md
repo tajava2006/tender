@@ -252,6 +252,8 @@ packages/                    — bun workspace packages (root package.json `work
                                strict JSON config (unknown keys fail boot). See
                                packages/arkswapd/README.md; float.ts renews its
                                own float, onchain.ts enforces the VHTLC on chain,
+                               lnd/liveness.ts makes it look down to wallets while
+                               LND doesn't answer,
                                lnd/internal.ts settles one user paying another's
                                invoice on the two rows (no Lightning)
 android/                     — the Android host (APP_DESIGN.md): Gradle

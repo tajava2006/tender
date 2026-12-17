@@ -2,6 +2,7 @@ import type { ReceiveService } from './api/receive.ts'
 import type { SendService } from './api/send.ts'
 import { HttpError } from './api/http_error.ts'
 import type { ArkswapdConfig } from './config.ts'
+import { LndError } from './lnd/client.ts'
 import type { Logger } from './log.ts'
 import type { PushHub } from './push.ts'
 
@@ -45,9 +46,19 @@ export interface Api {
   receive?: ReceiveService
   push?: PushHub
   info?: () => Promise<SwapInfo>
+  /**
+   * Can we do swaps at all (LND answers, lnd/liveness.ts)? While not, we look
+   * down to a wallet: new swaps and the fee rule answer 503 and the push
+   * channel refuses. Everything about an existing swap keeps answering — a
+   * cancel or a settle held back would strand someone's money.
+   */
+  available?: () => boolean
 }
 
 const PREFIX = '/v1/swap'
+
+// All a caller learns: what is wrong inside (and at which address) is the log's.
+const UNAVAILABLE = 'Lightning is unavailable right now'
 
 // Errors keep the Boltz fork's shape: `{ error }`, 400 unless the handler says
 // otherwise (503 = the LN outcome is unknown, poll the status endpoint).
@@ -57,8 +68,12 @@ const handle =
     try {
       return json(await fn(req))
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : 400
       const message = e instanceof Error ? e.message : String(e)
+      if (e instanceof LndError && e.unreachable) {
+        log.warn(`${req.method} ${new URL(req.url).pathname}: ${message}`)
+        return json({ error: UNAVAILABLE }, 503)
+      }
+      const status = e instanceof HttpError ? e.status : 400
       if (status >= 500) log.warn(`${req.method} ${new URL(req.url).pathname}: ${message}`)
       else log.debug(`${req.method} ${new URL(req.url).pathname}: ${message}`)
       return json({ error: message }, status)
@@ -81,19 +96,22 @@ export const startHttp = (config: ArkswapdConfig, log: Logger, api?: Api) => {
   const routes: Record<string, Record<string, (req: Request) => Response | Promise<Response>>> = {
     '/healthz': { GET: () => json({ ok: true }) },
   }
+  const available = api?.available ?? (() => true)
+  const newBusiness = (fn: (req: Request) => Response | Promise<Response>) => (req: Request) =>
+    available() ? fn(req) : json({ error: UNAVAILABLE }, 503)
   const info = api?.info
   if (info) routes[`${PREFIX}/info`] = { GET: handle(log, () => info()) }
   const send = api?.send
   if (send) {
-    routes[`${PREFIX}/send/init`] = { POST: handle(log, async (r) => send.init(await body(r))) }
+    routes[`${PREFIX}/send/init`] = { POST: newBusiness(handle(log, async (r) => send.init(await body(r)))) }
     routes[`${PREFIX}/send/fund`] = { POST: handle(log, async (r) => send.fund(await body(r))) }
     routes[`${PREFIX}/send/cancel`] = { POST: handle(log, async (r) => send.cancel(await body(r))) }
     routes[`${PREFIX}/send/status`] = { GET: handle(log, (r) => send.status(query(r))) }
-    routes[`${PREFIX}/send/fees`] = { GET: handle(log, () => send.fees()) }
+    routes[`${PREFIX}/send/fees`] = { GET: newBusiness(handle(log, () => send.fees())) }
   }
   const receive = api?.receive
   if (receive) {
-    routes[`${PREFIX}/receive/init`] = { POST: handle(log, async (r) => receive.init(await body(r))) }
+    routes[`${PREFIX}/receive/init`] = { POST: newBusiness(handle(log, async (r) => receive.init(await body(r)))) }
     routes[`${PREFIX}/receive/status`] = { GET: handle(log, (r) => receive.status(query(r))) }
     routes[`${PREFIX}/receive/settle`] = { POST: handle(log, async (r) => receive.settle(await body(r))) }
   }
@@ -105,6 +123,7 @@ export const startHttp = (config: ArkswapdConfig, log: Logger, api?: Api) => {
     routes,
     fetch: (req, srv) => {
       if (push && new URL(req.url).pathname === '/v1/ws') {
+        if (!available()) return json({ error: UNAVAILABLE }, 503)
         if (srv.upgrade(req, { data: push.newSocketData() })) return undefined
         return json({ error: 'websocket upgrade required' }, 426)
       }
