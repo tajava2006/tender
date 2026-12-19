@@ -266,7 +266,7 @@ export class AdminService {
     } catch {
       throw new Error(`not a ${config.network} bitcoin address: ${address || '(missing)'}`)
     }
-    const info = await signer.getInfo()
+    const info = await signer.getInfo(true) // the fee as it is now, not a cached one
     const dust = Number(info.dust)
     const fee = (sats: number) => Number(new Estimator(info.fees.intentFee).evalOnchainOutput({ amount: BigInt(sats), script: '' }).satoshis)
     return this.d.floatLock.run(async () => {
@@ -292,7 +292,8 @@ export class AdminService {
       }
       if (params.dryRun) return { dryRun: true, ...plan }
       const wallet = await this.wallet()
-      const txid = await new Ramps(wallet).offboard(address, info.fees, all ? undefined : BigInt(amount))
+      // Ramps takes the fee out of what it is handed: add it, so `amount` arrives.
+      const txid = await new Ramps(wallet).offboard(address, info.fees, all ? undefined : BigInt(amount + fee(amount)))
       this.d.log.info(`admin: offboard ${amount} sats → ${address} (${txid})`)
       return { txid, ...plan }
     })
