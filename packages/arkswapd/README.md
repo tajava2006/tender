@@ -239,7 +239,7 @@ sending): `alias arkswap-cli='docker exec -it arkswapd arkswap-cli'`.
 | `ark address` · `ark vtxos [--all]` | the float's top-up address / its coins (state, batch expiry) |
 | `ark send <ark-addr> <sats>` | offchain send, our coin selection (no sub-dust change), no fee |
 | `ark sweep <ark-addr>` | every spendable coin, no change |
-| `ark offboard <btc-addr> <sats\|all>` | collaborative exit in a round; arkd's onchain-output fee comes off the top |
+| `ark offboard <btc-addr> <sats\|all>` | collaborative exit in a round; arkd's onchain-output fee comes on top of `<sats>`, out of the total with `all` |
 | `ark refresh [--all] [--split <n>]` | renew now: the coins due (what the automatic renewal does), or every coin. Not due yet → arkd's price, and a question |
 | `onchain address` · `utxos` · `feerate` | the fuel address / its coins / the backend's estimate |
 | `onchain send <btc-addr> <sats> [--fee-rate]` | exact fee, change home (under dust → fee), RBF |
@@ -255,6 +255,9 @@ sending): `alias arkswap-cli='docker exec -it arkswapd arkswap-cli'`.
   takes a round for its withdrawal fee (one fee, however many coins come back):
   the free one is tried first, then the CLI shows the price and asks; `--yes`
   pays without asking. The fee comes off the largest coin. Nothing automatic pays.
+- **A round takes 50 coins**: the real ones first, then sub-dust change, largest
+  first. What didn't fit (`left` in the output) rides the next round; sub-dust
+  alone gets none from arkd for free.
 - **Output is JSON** (sats as integers), so it pipes into `jq`.
 
 How it is reached: the admin API listens on **127.0.0.1 inside the container**

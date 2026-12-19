@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { FloatLock, FloatRenewer, evenPlan, recoverableAtLeastDust, renewalAnchored, shapePlan } from '../../packages/arkswapd/float'
+import { FloatLock, FloatRenewer, evenPlan, recoverableAtLeastDust, renewalAnchored, roundCoins, shapePlan } from '../../packages/arkswapd/float'
 
 const ctx = (subtotal: number, over: { fee?: number; assets?: boolean } = {}) => ({
   subtotal: BigInt(subtotal),
@@ -92,6 +92,21 @@ describe('renewalAnchored — only a round arkd admits is asked for', () => {
   })
 })
 
+describe('roundCoins — the coin arkd admits the round for is always in it', () => {
+  const values = (coins: readonly unknown[]) => (coins as { value: number }[]).map((c) => c.value)
+  const change = (n: number) => Array.from({ length: n }, (_, i) => coin(1 + i, DAY, true))
+
+  test('real coins first however much sub-dust is in front, then the largest riders, 50 in all', () => {
+    const picked = values(roundCoins([...change(120), coin(5000, 2 * DAY), coin(2000, DAY)] as never, 330n))
+    expect(picked).toHaveLength(50)
+    expect(picked.slice(0, 3)).toEqual([2000, 5000, 120]) // soonest expiry first; then 120, 119, …
+    expect(picked.at(-1)).toBe(73)
+  })
+  test('swept real coins ride ahead of sub-dust', () => {
+    expect(values(roundCoins([...change(2), coin(9000, DAY, true), coin(400, DAY)] as never, 330n))).toEqual([400, 9000, 2, 1])
+  })
+})
+
 describe('recoverableAtLeastDust', () => {
   test('a swept or expired real coin is worth a recovery; sub-dust is not', () => {
     expect(recoverableAtLeastDust([coin(5000, DAY, true)], 330n)).toBe(true)
@@ -110,7 +125,7 @@ describe('FloatRenewer', () => {
     let recoveries = 0
     const manager = {
       getExpiringVtxos: async () => due as never,
-      renewVtxos: async (_cb: undefined, o?: { thresholdSeconds?: number; split?: { plan(c: never): readonly bigint[] } }) => {
+      renewVtxos: async (_coins: readonly unknown[], o?: { thresholdSeconds?: number; split?: { plan(c: never): readonly bigint[] } }) => {
         calls.push({ threshold: o?.thresholdSeconds, plan: [...o!.split!.plan(ctx(102_000) as never)] })
         return 'round-1'
       },
@@ -126,6 +141,21 @@ describe('FloatRenewer', () => {
     expect(await r.pass()).toEqual({})
     expect(calls).toHaveLength(1)
     expect(recoveries).toBe(0)
+  })
+
+  test('a pile of sub-dust change does not keep the due coin out of the round', async () => {
+    const rounds: number[][] = []
+    const manager = {
+      getExpiringVtxos: async () => [...Array.from({ length: 80 }, () => coin(21, DAY, true)), coin(100_000, 600)] as never,
+      renewVtxos: async (coins: readonly unknown[], o?: { split?: { plan(c: never): readonly bigint[] } }) => {
+        rounds.push((coins as { value: number }[]).map((c) => c.value))
+        expect(o!.split!.plan(ctx(100_000 + 49 * 21) as never)).toEqual([BigInt(100_000 + 49 * 21)])
+        return 'round-1'
+      },
+      recoverVtxos: async () => 'never',
+    }
+    expect(await new FloatRenewer({ manager, lock: new FloatLock(), thresholdSecs: 1320, dust, log: silent }).pass()).toEqual({ renewed: 'round-1' })
+    expect(rounds).toEqual([[100_000, ...Array.from({ length: 49 }, () => 21)]])
   })
 
   test('a failing renewal never throws out of the pass (the swap scan must go on)', async () => {

@@ -20,8 +20,8 @@ import { hex } from '@scure/base'
 /** arkd refuses a refresh while every coin still has a long way to expiry (the expiry-gap rule). */
 export const isNotYetDue = (message: string): boolean => /intent deferred/i.test(message)
 
-/** arkd's own ceiling on an intent's inputs, as the SDK's settle() applies it. */
-const MAX_INPUTS = 50
+/** Most coins one round takes from a wallet: the SDK's cap on a settlement. */
+export const MAX_ROUND_INPUTS = 50
 
 /** The server's refusal says so when it takes a fee instead (our arkd; stock arkd never does). */
 export const offersEarlyRefresh = (message: string): boolean =>
@@ -67,7 +67,7 @@ export function quoteEarlyRefresh(
   let inputSat = 0
   let inputFeeSat = 0
   for (const v of [...vtxos].sort((a, b) => b.value - a.value)) {
-    if (inputs.length >= MAX_INPUTS) break
+    if (inputs.length >= MAX_ROUND_INPUTS) break
     const fee = Number(estimator.evalOffchainInput(toOffchainInputFeeParams(v)).satoshis)
     if (fee >= v.value) continue
     if (max >= 0n && BigInt(inputSat + v.value) > max) continue

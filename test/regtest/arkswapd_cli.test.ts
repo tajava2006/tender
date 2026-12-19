@@ -187,4 +187,35 @@ describe.skipIf(!ARKD)('arkswap-cli inside the harness arkswapd', () => {
       arkd('fees', 'intent', '--onchain-output', '0.0')
     }
   }, 300_000)
+
+  test('a due float under a pile of sub-dust renews for free, the real coins first, the rest on the next round', async () => {
+    // A round takes 50 coins. Sub-dust gets no round from arkd by itself, so 50
+    // of them picked ahead of the float's coins would read as "not due yet".
+    const { address } = JSON.parse(cli('ark', 'address').out)
+    const loop = `for i in $(seq 52); do ark send --to ${address} --amount 100 --password secret >/dev/null || exit 1; done`
+    expect(spawnSync('docker', ['exec', 'arkd', 'sh', '-c', loop], { encoding: 'utf8' }).status).toBe(0)
+    const coins = () => JSON.parse(cli('ark', 'vtxos').out) as { state: string; sats: number; expiresAt: string }[]
+    const real = () => coins().filter((c) => c.sats >= 330)
+    const before = await waitFor('52 sub-dust coins', () => {
+      const c = coins()
+      return c.filter((v) => v.sats === 100).length === 52 ? c : undefined
+    })
+    const realBefore = before.filter((c) => c.sats >= 330)
+    arkd('settings', 'update', '--settlement-min-expiry-gap', '100000') // longer than any coin lives here: all due
+    arkd('fees', 'intent', '--onchain-output', '1000.0')
+    try {
+      const r = cli('ark', 'refresh', '--all')
+      expect(r.out).not.toContain('"offer"')
+      expect(r.code).toBe(0)
+      expect(last(r.out)).toMatchObject({ coins: 50, left: 52 + realBefore.length - 50 })
+      await waitFor('every real coin in the new batch', () => {
+        const now = real()
+        return now.length === realBefore.length && now.every((c) => c.expiresAt > realBefore[realBefore.length - 1]!.expiresAt) ? true : undefined
+      })
+      expect(coins().filter((c) => c.sats === 100).length).toBe(52 - (50 - realBefore.length))
+    } finally {
+      arkd('settings', 'update', '--settlement-min-expiry-gap', '0')
+      arkd('fees', 'intent', '--onchain-output', '0.0')
+    }
+  }, 300_000)
 })
