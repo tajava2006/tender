@@ -262,7 +262,8 @@ describe.skipIf(!ARKSWAPD_URL)('the operator censors: the bridge settles its sid
       expect(swap.vhtlc).toBeTruthy()
       const [txid, voutStr] = swap.fundingOutpoint!.split(':')
       const vout = Number(voutStr)
-      const vaulted = getVaultVtxo(b.db, txid!, vout)!
+      // the capture runs beside the hand-off and may still be landing when the send gives up
+      const vaulted = await waitFor('the funding in the vault', () => getVaultVtxo(b.db, txid!, vout) ?? undefined)
       expect(vaulted.expiresAt).toBeGreaterThan(swap.refundLocktime)
 
       // past T, arkd refusing the refund — but not yet at the unroll deadline: keep trying offchain
