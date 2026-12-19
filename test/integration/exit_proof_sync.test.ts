@@ -1,3 +1,4 @@
+import { createPaidRefresh, listPaidRefreshes, sweepInterruptedPaidRefreshes } from '../../src/paid_refreshes'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { base64, hex } from '@scure/base'
 import { ChainTxType, Transaction, type ChainTx, type ExtendedVirtualCoin } from '@arkade-os/sdk'
@@ -509,6 +510,46 @@ describe('proof sync', () => {
     expect(getVaultVtxo(temp.db, ark2.txid, 0)).toBeNull()
     // the lump itself is mirrored like any live vtxo
     expect(getVaultVtxo(temp.db, lump.txid, 0)).not.toBeNull()
+  })
+
+  test('a refresh paid for early: short by its fee, yet no alarm — and an unrecorded coin still raises one', async () => {
+    const round = 'd'.repeat(64)
+    const lump = makeProof(5)
+    const txs = allTxs()
+    txs.set(lump.txid, lump.psbtB64)
+    const fake = makeFake({
+      chains: {
+        [`${ark.txid}:0`]: chainOf(ark),
+        [`${ark2.txid}:0`]: chainOf(ark2),
+        [`${lump.txid}:0`]: chainOf(lump),
+      },
+      txs,
+      spentRows: {
+        [`${ark.txid}:0`]: { settledBy: round, state: 'swept' },
+        [`${ark2.txid}:0`]: { settledBy: round, state: 'swept' },
+      },
+    })
+    const before = [vtxoOf(ark, { value: 50_000 }), vtxoOf(ark2, { value: 99 })]
+    const after = [vtxoOf(lump, { value: 49_099, status: 'settled', commitmentTxIds: [round] })]
+
+    // without a record the missing 1,000 sats look like a theft
+    await syncProofs(temp.db, fake.indexer, before, PUBKEY)
+    const unexplained = await syncProofs(temp.db, fake.indexer, after, PUBKEY, BEFORE_EXPIRY_NOW)
+    expect(unexplained.gc.quarantined.sort()).toEqual([`${ark.txid}:0`, `${ark2.txid}:0`].sort())
+
+    // with it (here: a settle cut off by a restart) the same pass explains
+    // them, flag and all, and the record learns that its round landed
+    const id = createPaidRefresh(temp.db, {
+      inputs: [`${ark.txid}:0`, `${ark2.txid}:0`],
+      outputSat: 49_099,
+      feeSat: 1000,
+    })
+    expect(sweepInterruptedPaidRefreshes(temp.db)).toBe(1)
+    const res = await syncProofs(temp.db, fake.indexer, after, PUBKEY, BEFORE_EXPIRY_NOW)
+    expect(res.gc.absorbed.sort()).toEqual([`${ark.txid}:0`, `${ark2.txid}:0`].sort())
+    expect(res.gc.quarantined).toEqual([])
+    expect(getVaultVtxo(temp.db, ark2.txid, 0)).toBeNull()
+    expect(listPaidRefreshes(temp.db)[0]).toMatchObject({ id, state: 'settled', arkTxid: round })
   })
 
   test('imbalanced conservation (value not accounted for) stays quarantined', async () => {

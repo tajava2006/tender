@@ -11,6 +11,7 @@ import {
   recordNwcLn,
   recordOffboard,
   recordOnboardPending,
+  recordPaidRefresh,
   settleOnboard,
   settleWebLn,
   sweepInterruptedWebSends,
@@ -18,6 +19,7 @@ import {
   type HistoryRow,
 } from '../../src/history'
 import { createOffboard, markOffboardSettled } from '../../src/offboards'
+import { createPaidRefresh, failPaidRefresh, settlePaidRefresh, sweepInterruptedPaidRefreshes } from '../../src/paid_refreshes'
 import { openTempDb, type TempDb } from '../helpers/db'
 
 let tmp: TempDb
@@ -144,6 +146,25 @@ describe('syncHistoryFromSources', () => {
     expect(row.state).toBe('settled')
     expect(row.txid).toBe('commitment-txid')
     expect(row.fees_msat).toBe(100_000)
+  })
+
+  test('an early refresh mirrors its record: a failed one cost nothing, one that landed after all did', () => {
+    const id = createPaidRefresh(db, { inputs: ['aa:0'], outputSat: 49_000, feeSat: 1000 })
+    recordPaidRefresh(db, { paidRefreshId: id, outputSat: 49_000, feeSat: 1000 })
+    expect(allRows()[0]).toMatchObject({ kind: 'refresh', state: 'pending', amount_msat: 49_000_000, fees_msat: 1_000_000 })
+
+    expect(sweepInterruptedPaidRefreshes(db)).toBe(1)
+    syncHistoryFromSources(db)
+    expect(allRows()[0]).toMatchObject({ state: 'failed', fees_msat: null, error: 'interrupted by restart' })
+
+    settlePaidRefresh(db, id, 'round')
+    syncHistoryFromSources(db)
+    expect(allRows()[0]).toMatchObject({ state: 'settled', fees_msat: 1_000_000, txid: 'round', error: null })
+
+    // settled is final
+    failPaidRefresh(db, id, 'late')
+    syncHistoryFromSources(db)
+    expect(allRows()[0]!.state).toBe('settled')
   })
 })
 

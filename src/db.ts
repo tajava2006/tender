@@ -507,6 +507,26 @@ const MIGRATIONS: readonly Migration[] = [
     // the row keeps the version it was created with.
     sql: `ALTER TABLE atomic_swaps ADD COLUMN script_version INTEGER NOT NULL DEFAULT 1;`,
   },
+  {
+    version: 10,
+    description: 'refreshes paid for before they were due (src/early_refresh.ts)',
+    // One row per paid refresh, written before its intent is registered. The
+    // exit vault needs to know which coins went in and what had to come back
+    // (src/exit/evidence.ts); /history mirrors the rest, as it does offboards.
+    sql: `
+      CREATE TABLE paid_refreshes (
+        id          INTEGER PRIMARY KEY,
+        inputs_json TEXT    NOT NULL,   -- ["txid:vout", …] signed into the intent
+        output_sat  INTEGER NOT NULL,   -- the one coin asked for in return
+        fee_sat     INTEGER NOT NULL,   -- what the inputs left to the server
+        state       TEXT    NOT NULL,   -- 'pending' | 'settled' | 'failed'
+        ark_txid    TEXT,               -- commitment txid once the round is known to have landed
+        error       TEXT,
+        created_at  INTEGER NOT NULL,
+        settled_at  INTEGER
+      );
+    `,
+  },
 ]
 
 /**

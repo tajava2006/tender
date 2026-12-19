@@ -167,7 +167,13 @@ ever deleted silently**:
   another wallet on the same nsec all land the round output in our live set.
   `settledBy` only *groups*: a lying server shifts rows between groups and
   breaks the equality, so failure always degrades to quarantine/expired,
-  never to a wrong delete. Known conservative corners (row stays flagged for
+  never to a wrong delete. A **refresh paid for early** is short by its fee, so
+  the sum cannot explain it; loosening the sum would also excuse a server that
+  pockets a sub-dust coin. There the evidence is our own record, written before
+  the intent is registered (`paid_refreshes`: the exact inputs and the output
+  asked for): `resolveOwnRefresh` absorbs a recorded input when the round is the
+  commitment our `settle()` ended with, or made exactly the recorded output.
+  Known conservative corners (row stays flagged for
   manual Forget): a boarding UTXO riding the same round, offboard rounds
   (output went onchain), the lump spent before the pass ran, or a mid-pass
   crash that already deleted forfeited siblings.

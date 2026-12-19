@@ -3,6 +3,7 @@ import { html, raw, type RawHtml } from '../../lib/html'
 import { layout } from './layout'
 import { copyable, localTime } from './ui'
 import type { OffboardRow } from '../../offboards'
+import type { EarlyRefreshQuote } from '../../early_refresh'
 import {
   classifyVtxos,
   isExpiringSoon,
@@ -269,9 +270,10 @@ export function sendView(args: {
         comes within <strong>${RENEW_WINDOW_LABEL}</strong> of expiry this same
         consolidate-all refresh runs automatically — everything folds into one fresh
         VTXO, not just the expiring one. And because every round costs the server an
-        onchain transaction, a refresh is only admitted once some VTXO is actually
-        approaching expiry — pressing this while everything still has days of margin
-        left gets a "not yet" from the server, and nothing changes.
+        onchain transaction, a free refresh is only admitted once some VTXO is actually
+        approaching expiry. Press this earlier and the server may offer to do it for a
+        fee instead — you see the price first, and nothing is charged unless you accept.
+        The automatic refresh never pays.
       </p>
       <form method="post" action="/refresh" onsubmit="return confirm('Consolidate all VTXOs into one fresh VTXO?')">
         <button type="submit">Refresh all</button>
@@ -362,6 +364,67 @@ export function refreshResultView(args: {
       <p class="pill ${args.pill}" style="display:inline-block">${args.word} · Refresh</p>
       <p>${args.detail}</p>
       <p><a href="/send">Back to send</a></p>
+    `,
+  })
+}
+
+/**
+ * The free refresh was refused for being early, and the server takes a fee
+ * instead (src/early_refresh.ts). `offerId` null = too little money for it.
+ */
+export function refreshOfferView(args: {
+  quote: EarlyRefreshQuote
+  offerId: string | null
+  /** The price went up after the last offer was shown. */
+  repriced: boolean
+}): RawHtml {
+  const { quote: q, offerId } = args
+  return layout({
+    title: 'Send',
+    current: 'send',
+    body: html`
+      <p class="pill preconfirmed" style="display:inline-block">Not yet · Refresh</p>
+      <p>
+        Your coins still have plenty of time before they expire, so the free refresh isn't
+        due. It happens on its own within <strong>${RENEW_WINDOW_LABEL}</strong> of expiry,
+        and it stays free.
+      </p>
+      ${args.repriced
+        ? html`<p class="bad">The price changed since the last page. Nothing was charged.</p>`
+        : ''}
+      ${offerId !== null
+        ? html`
+            <h2>Refresh now for ${fmtSats(q.feeSat)}</h2>
+            <p class="muted">
+              Worth it when you just received an amount from someone else and don't want to
+              leave it unconfirmed until then. If all you hold is already refreshed money and
+              its change, this buys you nothing.
+            </p>
+            <table class="review">
+              <tr><th>Going in</th><td class="num">${fmtSats(q.inputSat)}</td></tr>
+              <tr><th>Fee to the Ark server</th><td class="num">${fmtSats(q.feeSat)}</td></tr>
+              <tr><th>Coming back to you</th><td class="num">${fmtSats(q.receiveSat)}</td></tr>
+            </table>
+            <form
+              method="post"
+              action="/refresh"
+              onsubmit="var b = this.querySelector('button'); if (b.disabled) return false; b.disabled = true; b.textContent = 'Refreshing…';"
+            >
+              <input type="hidden" name="offer" value="${offerId}" />
+              <p>
+                <button type="submit">Pay ${fmtSats(q.feeSat)} &amp; refresh now</button>
+                <a href="/send" style="margin-left:1em">Cancel</a>
+              </p>
+            </form>`
+        : html`
+            <h2>Refreshing early</h2>
+            <p>
+              For a fee the Ark server would refresh now, from <strong>${fmtSats(q.minInputSat)}</strong>
+              up: the ${fmtSats(q.minInputSat - q.dustSat)} fee plus the ${fmtSats(q.dustSat)} a fresh
+              coin has to hold, which is all you would have left of it. You have
+              ${fmtSats(q.inputSat)}.
+            </p>
+            <p><a href="/send">Back to send</a></p>`}
     `,
   })
 }

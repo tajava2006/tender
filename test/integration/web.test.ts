@@ -10,6 +10,8 @@ import type { NostrService } from '../../src/nostr/service'
 import type { OfferService } from '../../src/clink/offers'
 import type { OutboxWatcher } from '../../src/nostr/outbox'
 import { SseHub } from '../../src/lib/sse'
+import { schnorr } from '@noble/curves/secp256k1.js'
+import { listPaidRefreshes } from '../../src/paid_refreshes'
 import { openTempDb, type TempDb } from '../helpers/db'
 import type { ProofSyncService } from '../../src/exit/sync_service'
 import type { ExitEngine } from '../../src/exit/engine'
@@ -20,7 +22,7 @@ import {
   quarantineVtxo,
   storeVtxoWithProofs,
 } from '../../src/exit/vault'
-import { ChainTxType } from '@arkade-os/sdk'
+import { ArkAddress, ChainTxType } from '@arkade-os/sdk'
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure'
 import { nofferEncode, OfferPriceType } from '../../src/clink/nip19_offer'
 import { decryptContent, encryptContent } from '../../src/nostr/crypto'
@@ -594,6 +596,173 @@ describe('web server', () => {
     const body = await res.text()
     expect(body).toContain('Done · Refresh')
     expect(body).toContain('settletxid-stub')
+  })
+
+  describe('refreshing before it is due', () => {
+    const OWN = new ArkAddress(
+      schnorr.getPublicKey(new Uint8Array(32).fill(1)),
+      schnorr.getPublicKey(new Uint8Array(32).fill(2)),
+      'ark',
+    ).encode()
+    const DEFERRED = 'INVALID_INTENT_PROOF (23): intent deferred: no input warrants a settlement now'
+    const OFFERED = `${DEFERRED}, an early settlement is accepted for a fee of 1000 sats`
+    type Settle = { inputs: { value: number }[]; outputs: { address: string; amount: bigint }[] }
+
+    /** A wallet whose server refuses the free refresh with `refusal` (null = takes it). */
+    const open = async (opts: { coins?: number[]; refusal?: string | null; paid?: () => Promise<string> } = {}) => {
+      const t = openTempDb()
+      const state = readyState()
+      if (state.current.mode !== 'ready') throw new Error('unreachable')
+      const server = { refusal: opts.refusal === undefined ? OFFERED : opts.refusal, onchainOutput: '1000.0', free: 0, paid: [] as Settle[] }
+      const wallet = makeWalletStub({ address: OWN, vtxos: (opts.coins ?? [50_000, 99]).map(coin) })
+      wallet.settle = (async (params?: Settle) => {
+        if (!params) {
+          server.free++
+          if (server.refusal !== null) throw new Error(server.refusal)
+          return 'free-round'
+        }
+        server.paid.push(params)
+        return opts.paid ? opts.paid() : 'paid-round'
+      }) as unknown as typeof wallet.settle
+      state.current.wallet = wallet
+      state.current.arkProvider = {
+        getInfo: () => makeArkProviderStub({ intentFee: { onchainOutput: server.onchainOutput } }).getInfo(),
+      } as typeof state.current.arkProvider
+      const web = startWebServer({ cfg: CFG, db: t.db, state, sseHub: new SseHub(), outbox: STUB_OUTBOX, bootReady: async () => {} })
+      const press = async (offer?: string) => {
+        const res = await fetch(`${web.url}/refresh`, { method: 'POST', body: new URLSearchParams(offer ? { offer } : {}) })
+        const text = await res.text()
+        return { status: res.status, text, offer: /name="offer" value="([^"]+)"/.exec(text)?.[1] }
+      }
+      return {
+        server,
+        press,
+        rows: () => listPaidRefreshes(t.db),
+        history: async () => (await fetch(`${web.url}/history`)).text(),
+        close: async () => {
+          await web.stop()
+          t.cleanup()
+        },
+      }
+    }
+
+    test('the price comes first; accepting it pays exactly that, once', async () => {
+      const w = await open()
+      try {
+        const first = await w.press()
+        expect(first.status).toBe(200)
+        expect(first.text).toContain('Refresh now for 1,000 sats')
+        expect(first.text).toContain('49,099 sats')
+        expect(w.server.paid).toHaveLength(0)
+        expect(w.rows()).toHaveLength(0)
+
+        const done = await w.press(first.offer)
+        expect(done.text).toContain('Done · Refresh')
+        expect(w.server.free).toBe(2) // asked for the free one again first
+        expect(w.server.paid).toHaveLength(1)
+        expect(w.server.paid[0]!.inputs.map((v) => v.value)).toEqual([50_000, 99])
+        expect(w.server.paid[0]!.outputs).toEqual([{ address: OWN, amount: 49_099n }])
+        expect(w.rows()).toMatchObject([{ state: 'settled', arkTxid: 'paid-round', feeSat: 1000, outputSat: 49_099 }])
+        const history = await w.history()
+        expect(history).toContain('Early refresh')
+        expect(history).toContain('49,099 sats')
+
+        // the same form again only shows a new offer
+        const again = await w.press(first.offer)
+        expect(again.text).toContain('Refresh now for')
+        expect(w.server.paid).toHaveLength(1)
+      } finally {
+        await w.close()
+      }
+    })
+
+    test('a refresh that became free while the offer was open costs nothing', async () => {
+      const w = await open()
+      try {
+        const { offer } = await w.press()
+        w.server.refusal = null
+        expect((await w.press(offer)).text).toContain('free-round')
+        expect(w.server.paid).toHaveLength(0)
+        expect(w.rows()).toHaveLength(0)
+      } finally {
+        await w.close()
+      }
+    })
+
+    test('a raised fee is shown again, not charged', async () => {
+      const w = await open()
+      try {
+        const { offer } = await w.press()
+        w.server.onchainOutput = '1500.0'
+        const res = await w.press(offer)
+        expect(res.text).toContain('The price changed since the last page. Nothing was charged.')
+        expect(res.text).toContain('Refresh now for 1,500 sats')
+        expect(w.server.paid).toHaveLength(0)
+        await w.press(res.offer)
+        expect(w.server.paid[0]!.outputs[0]!.amount).toBe(48_599n)
+      } finally {
+        await w.close()
+      }
+    })
+
+    test('too little money: says from how much, and what would be left of it', async () => {
+      const w = await open({ coins: [1_200] })
+      try {
+        const res = await w.press()
+        expect(res.text).toContain('1,330 sats')
+        expect(res.text).toContain('330 sats')
+        expect(res.offer).toBeUndefined()
+        w.server.onchainOutput = '2000.0'
+        expect((await w.press()).text).toContain('2,330 sats')
+      } finally {
+        await w.close()
+      }
+    })
+
+    test('a server that takes no fee gets the plain answer', async () => {
+      const w = await open({ refusal: DEFERRED })
+      try {
+        const res = await w.press()
+        expect(res.text).toContain('Not yet · Refresh')
+        expect(res.text).not.toContain('Refresh now for')
+      } finally {
+        await w.close()
+      }
+    })
+
+    test('a paid refresh the server refuses: nothing charged, on record as failed', async () => {
+      const w = await open({ paid: async () => { throw new Error('not enough liquidity for an early settlement now') } })
+      try {
+        const res = await w.press((await w.press()).offer)
+        expect(res.status).toBe(400)
+        expect(res.text).toContain('Nothing was charged')
+        expect(res.text).toContain('not enough liquidity')
+        expect(w.rows()).toMatchObject([{ state: 'failed', arkTxid: null }])
+        expect((await w.press()).offer).toBeDefined() // and it can be tried again
+      } finally {
+        await w.close()
+      }
+    })
+
+    test('while one is under way, pressing again starts nothing', async () => {
+      let land!: (txid: string) => void
+      const round = new Promise<string>((resolve) => (land = resolve))
+      const w = await open({ paid: () => round })
+      try {
+        const { offer } = await w.press()
+        const paying = w.press(offer)
+        while (w.server.paid.length === 0) await Bun.sleep(5)
+        const second = await w.press()
+        expect(second.text).toContain('Already under way')
+        expect(w.server.free).toBe(2)
+        land('paid-round')
+        await paying
+        expect(w.server.paid).toHaveLength(1)
+        expect((await w.press()).text).toContain('Refresh now for')
+      } finally {
+        await w.close()
+      }
+    })
   })
 })
 

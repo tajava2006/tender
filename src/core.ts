@@ -28,6 +28,7 @@ import { reconcileAtomicReceives } from './ln_receive'
 import { reconcileAtomicSendRows } from './ln_ledger'
 import type { LightningRails } from './ln_send'
 import { sweepInterruptedWebSends } from './history'
+import { sweepInterruptedPaidRefreshes } from './paid_refreshes'
 import { makeBoardingEsplora, reconcileBoardingHistory } from './boarding_history'
 import { autoRefreshPass } from './auto_refresh'
 import { resumeAtomicSends } from './atomic/send'
@@ -507,6 +508,9 @@ export async function createBridge(p: Platform): Promise<Bridge> {
       if (sweptWebSends > 0) {
         console.log(`history: closed ${sweptWebSends} web LN send(s) interrupted by restart`)
       }
+      // Before the exit vault's first pass, which settles the ones that landed.
+      const sweptRefreshes = sweepInterruptedPaidRefreshes(db)
+      if (sweptRefreshes > 0) console.log(`refresh: ${sweptRefreshes} early refresh(es) interrupted by restart`)
       const boardingEsplora = makeBoardingEsplora(bootCfg.esploraUrls[0]!)
       let boardingPassRunning = false
       // Once per outage: the services panel shows it, and a stack a minute is noise.

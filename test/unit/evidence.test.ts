@@ -6,6 +6,7 @@ import {
   verifyOurSpend,
   classifyDisappearance,
   resolveAbsorbedByConservation,
+  resolveOwnRefresh,
   type EvidenceIndexer,
 } from '../../src/exit/evidence'
 import { makeSpendEvidence, fakeTxid } from '../helpers/evidence'
@@ -254,5 +255,51 @@ describe('resolveAbsorbedByConservation', () => {
       [liveOf(99, [R1, R2]), liveOf(99, undefined)],
     )
     expect(out.size).toBe(0)
+  })
+})
+
+describe('resolveOwnRefresh', () => {
+  const R1 = 'a'.repeat(64)
+  const R2 = 'b'.repeat(64)
+  const live = (value: number, round: string) =>
+    ({ value, commitmentTxIds: [round] }) as Pick<VirtualCoin, 'value' | 'commitmentTxIds'>
+  const gone = (outpoint: string, valueSat: number, settledBy: string | undefined = R1) => ({ outpoint, valueSat, settledBy })
+  // 50,000 + 99 in, a fee of 1,000, 49,099 back
+  const refresh = (arkTxid: string | null, id = 1) => ({ id, inputs: ['aa:0', 'bb:0'], outputSat: 49_099, arkTxid })
+  const pair = [gone('aa:0', 50_000), gone('bb:0', 99)]
+
+  test('the round our settle() ended with took every recorded input', () => {
+    // the new coin may be spent already: our own record needs no live set
+    const out = resolveOwnRefresh(pair, [], [refresh(R1)])
+    expect([...out.absorbed].sort()).toEqual(['aa:0', 'bb:0'])
+    expect(out.landed.size).toBe(0)
+  })
+
+  test('a settle we lost sight of: the round that made exactly the recorded output', () => {
+    const out = resolveOwnRefresh(pair, [live(49_099, R1)], [refresh(null)])
+    expect([...out.absorbed].sort()).toEqual(['aa:0', 'bb:0'])
+    expect([...out.landed]).toEqual([[1, R1]])
+  })
+
+  test('a sat short of the recorded output proves nothing', () => {
+    const out = resolveOwnRefresh(pair, [live(49_098, R1)], [refresh(null)])
+    expect(out.absorbed.size).toBe(0)
+    expect(out.landed.size).toBe(0)
+  })
+
+  test('a coin we did not sign in, or one taken by another round, stays unexplained', () => {
+    const out = resolveOwnRefresh(
+      [...pair, gone('cc:0', 77), gone('bb:0', 99, R2), gone('dd:0', 5, undefined)],
+      [live(49_099, R1)],
+      [refresh(R1)],
+    )
+    expect([...out.absorbed].sort()).toEqual(['aa:0', 'bb:0'])
+    expect(resolveOwnRefresh([gone('bb:0', 99, R2)], [live(49_099, R1)], [refresh(R1)]).absorbed.size).toBe(0)
+  })
+
+  test('an earlier failed attempt on the same coins does not hide the one that landed', () => {
+    const out = resolveOwnRefresh(pair, [live(49_099, R1)], [{ ...refresh(null, 2), outputSat: 49_000 }, refresh(R1)])
+    expect(out.absorbed.size).toBe(2)
+    expect(out.landed.size).toBe(0)
   })
 })
