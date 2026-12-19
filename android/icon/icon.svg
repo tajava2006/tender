@@ -4,6 +4,6 @@
        ic_stat_tender.xml carry the same path data; icon-512.png (zapstore)
        is rendered from this file. -->
   <rect x="18" y="18" width="72" height="72" fill="#0F2740"/>
-  <path fill="#F7931A" fill-rule="evenodd" d="M30,54a24,24 0 1,0 48,0a24,24 0 1,0 -48,0ZM53.1,39H54.9V58H53.1ZM56,40L56,56L66,56ZM52,44L52,56L44.5,56ZM40,58.5H68L64,64.5H44Z"/>
+  <path fill="#F7931A" fill-rule="evenodd" d="M30,54a24,24 0 1,0 48,0a24,24 0 1,0 -48,0ZM53.1,39H54.9V58H53.1ZM56,40L66,56L56,56ZM52,44L52,56L44.5,56ZM40,58.5H68L64,64.5H44Z"/>
   <circle cx="54" cy="54" r="20.5" fill="none" stroke="#C46A07" stroke-width="1.5"/>
 </svg>
