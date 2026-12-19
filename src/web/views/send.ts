@@ -418,9 +418,9 @@ export function refreshOfferView(args: {
         : html`
             <h2>Refreshing early</h2>
             <p>
-              For a fee the Ark server would refresh now, from <strong>${fmtSats(q.minInputSat)}</strong>
-              up: the ${fmtSats(q.minInputSat - q.dustSat)} fee plus the ${fmtSats(q.dustSat)} a fresh
-              coin has to hold, which is all you would have left of it. You have
+              The Ark server would do it now for ${fmtSats(q.minInputSat - q.dustSat)}, from
+              <strong>${fmtSats(q.minInputSat)}</strong> up. At exactly that, you would get
+              ${fmtSats(q.dustSat)} back, the least a coin can hold. You have
               ${fmtSats(q.inputSat)}.
             </p>
             <p><a href="/send">Back to send</a></p>`}
