@@ -15,10 +15,18 @@ const record = (method: string, result: unknown = { ok: true }) => async (params
   if (params?.address === 'bad') throw new Error('not an Ark address')
   return result
 }
+/** Prices the stub quotes, in turn; the last one is the one it takes. */
+let refreshPrice: number[] = []
 const stub = {
   getinfo: record('getinfo', { network: 'regtest' }),
   arkSend: record('ark.send', { plan: true }),
   onchainSweep: record('onchain.sweep'),
+  // free with nothing agreed to pay = not due: the price; paid once it matches
+  arkRefresh: async (params: any) => {
+    calls.push({ method: 'ark.refresh', params })
+    if (!params.all) return { round: 'free' }
+    return params.payFeeSat === refreshPrice.at(-1) ? { round: 'paid' } : { notYetDue: '…', offer: { feeSat: refreshPrice.shift() ?? 0 } }
+  },
 } as unknown as AdminService
 
 const dir = mkdtempSync(join(tmpdir(), 'arkswap-cli-'))
@@ -72,6 +80,27 @@ describe('arkswap-cli', () => {
       { method: 'onchain.sweep', params: { address: 'bcrt1x', feeRate: 2.5, force: false, dryRun: true } },
       { method: 'onchain.sweep', params: { address: 'bcrt1x', feeRate: 2.5, force: false } },
     ])
+  })
+
+  test('ark refresh: free is one call; a price is shown and only paid when agreed to', async () => {
+    calls.length = 0
+    expect(await run('ark', 'refresh')).toBe(0)
+    expect(calls).toEqual([{ method: 'ark.refresh', params: { all: false } }])
+
+    calls.length = 0
+    refreshPrice = [1000, 1000]
+    expect(await run('ark', 'refresh', '--all')).toBe(1) // no terminal to ask on
+    expect(calls).toEqual([{ method: 'ark.refresh', params: { all: true } }])
+
+    calls.length = 0
+    refreshPrice = [1000, 1000]
+    expect(await run('ark', 'refresh', '--all', '--split', '8', '--yes')).toBe(0)
+    expect(calls.map((c) => c.params)).toEqual([
+      { all: true, split: 8 },
+      { all: true, split: 8, payFeeSat: 1000 },
+    ])
+    // it can't promise to do nothing, so it doesn't pretend to
+    expect(await main(['ark', 'refresh', '--dry-run'])).toBe(2)
   })
 
   test('a daemon-side refusal exits 1', async () => {

@@ -1,12 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { ArkAddress, type NormalizedExtendedVirtualCoin, type OperatorInfo } from '@arkade-os/sdk'
-import {
-  offersEarlyRefresh,
-  OfferBook,
-  payForRefresh,
-  quoteEarlyRefresh,
-  type EarlyRefreshQuote,
-} from '../../src/early_refresh'
+import { offersEarlyRefresh, quoteEarlyRefresh, type EarlyRefreshQuote } from 'arkswap-core'
+import { OfferBook, payForRefresh } from '../../src/early_refresh'
 import type { RefreshOutcome } from '../../src/refresh'
 import { schnorr } from '@noble/curves/secp256k1.js'
 

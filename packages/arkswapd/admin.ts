@@ -298,12 +298,19 @@ export class AdminService {
     })
   }
 
-  /** Renew now: the coins due (as the automatic renewal would), or every coin. */
-  async arkRefresh(params: { all?: boolean; split?: number }) {
+  /**
+   * Renew now: the coins due (as the automatic renewal would), or every coin.
+   * When that isn't free yet the answer is the price; calling again with it as
+   * `payFeeSat` pays it (FloatRenewer.renewNow).
+   */
+  async arkRefresh(params: { all?: boolean; split?: number; payFeeSat?: number }) {
     if (params.split !== undefined && (!Number.isInteger(params.split) || params.split < 2 || params.split > 64)) {
       throw new Error('--split is a whole number of coins from 2 to 64')
     }
-    return this.d.renewer.renewNow(Boolean(params.all), params.split)
+    if (params.payFeeSat !== undefined && (!Number.isSafeInteger(params.payFeeSat) || params.payFeeSat < 1)) {
+      throw new Error('payFeeSat is the whole number of sats agreed to')
+    }
+    return this.d.renewer.renewNow({ all: Boolean(params.all), split: params.split, payFeeSat: params.payFeeSat })
   }
 
   // ---- onchain (the fuel wallet) -----------------------------------------

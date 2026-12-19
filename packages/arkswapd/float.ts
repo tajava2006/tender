@@ -1,4 +1,5 @@
 import { canRecoverOnchain, canSpendOffchain, isSubdust, isVtxoExpiringSoon, type ExtendedVirtualCoin, type RenewalSplitContext } from '@arkade-os/sdk'
+import { isNotYetDue, offersEarlyRefresh, quoteEarlyRefresh, type EarlyRefreshQuote } from 'arkswap-core'
 import type { Logger } from './log.ts'
 
 // The float's upkeep. Every receive is funded from arkswapd's own coins
@@ -98,8 +99,19 @@ export function recoverableAtLeastDust(coins: readonly ExtendedVirtualCoin[], du
   return coins.some((v) => canRecoverOnchain(v, { timestamp: now }) && !isSubdust(v, dust))
 }
 
-/** arkd's answer to an intent no input warrants yet (the expiry gap). */
-const isDeferred = (msg: string): boolean => /intent deferred/i.test(msg)
+export interface RenewNowOptions {
+  /** Every coin, not just the due ones. */
+  all: boolean
+  /** Reshape into this many even coins. */
+  split?: number
+  /** The fee the operator agreed to pay arkd if the refresh is not due yet. */
+  payFeeSat?: number
+}
+
+/** What the operator's refresh came to: a round, or the price of one that isn't due. */
+export type RenewNowResult =
+  | { round: string; coins: number; sats: number; outputs: string; feeSat?: number }
+  | { notYetDue: string; offer: { coins: number; sats: number; feeSat: number; receiveSat: number; outputs: string[] } }
 
 export interface FloatManager {
   /** The SDK wallet over the float (the operator CLI's sends and offboards). */
@@ -110,6 +122,10 @@ export interface FloatManager {
     options?: { thresholdSeconds?: number; split?: { maxOutputs: number; plan(ctx: RenewalSplitContext): readonly bigint[] } },
   ): Promise<string>
   recoverVtxos(): Promise<string>
+  /** The price of a round for `coins` before any of them is due (null = arkd has none). */
+  quoteEarly?(coins: readonly ExtendedVirtualCoin[]): Promise<EarlyRefreshQuote | null>
+  /** Exactly these coins into these amounts on our own address; what is missing is the fee. */
+  settle?(inputs: EarlyRefreshQuote['inputs'], amounts: readonly bigint[]): Promise<string>
 }
 
 /** One renewal pass, run from the scanner. Never throws — upkeep failing must not stop the swap scan. */
@@ -132,27 +148,68 @@ export class FloatRenewer {
   /**
    * The operator's refresh (arkswap-cli ark refresh): the coins due now, as the
    * pass would — or `all` of them, each into a fresh batch at its own value.
-   * Throws (unlike pass) so the CLI shows why nothing happened; arkd defers an
-   * intent with no coin inside its expiry gap.
+   * Throws (unlike pass) so the CLI shows why nothing happened.
+   *
+   * Free first, always. arkd defers an intent with no coin inside its expiry
+   * gap, but our arkd takes one then for its withdrawal fee (arkswap-core's
+   * early_refresh.ts): that comes back as an offer, and is paid only on a call
+   * that agrees to it (`payFeeSat`, the most it may cost). pass() never pays.
    */
-  async renewNow(all: boolean, split?: number): Promise<{ round: string; coins: number; sats: number; outputs: string }> {
+  async renewNow({ all, split, payFeeSat }: RenewNowOptions): Promise<RenewNowResult> {
     const { manager, lock, log } = this.d
     const thresholdSecs = all ? 100 * 365 * 86_400 : await this.threshold()
-    const due = await manager.getExpiringVtxos(thresholdSecs * 1000)
-    if (due.length === 0) throw new Error(all ? 'the float holds no renewable coin' : `no coin is due (renewal threshold ${thresholdSecs}s of batch life left) — use --all to renew every coin`)
-    const values = due.map((v) => v.value)
-    const round = await lock.run(() =>
-      manager.renewVtxos(undefined, {
-        thresholdSeconds: thresholdSecs,
-        split: {
-          maxOutputs: Math.max(this.d.maxOutputs ?? 16, split ?? 0),
-          plan: (ctx) => (split ? evenPlan(ctx, split) : shapePlan(values, ctx, this.d.maxOutputs ?? 16)),
-        },
-      }),
-    )
-    const sats = values.reduce((n, v) => n + v, 0)
-    log.info(`float: operator renewed ${due.length} coin(s) (${sats} sats) in round ${round}${split ? `, split into ${split}` : ''}`)
-    return { round, coins: due.length, sats, outputs: split ? `${split} even coins (fewer if a piece would be under dust)` : 'each coin at its own value' }
+    const maxOutputs = this.d.maxOutputs ?? 16
+    return lock.run(async () => {
+      const due = await manager.getExpiringVtxos(thresholdSecs * 1000)
+      if (due.length === 0) throw new Error(all ? 'the float holds no renewable coin' : `no coin is due (renewal threshold ${thresholdSecs}s of batch life left) — use --all to renew every coin`)
+      const values = due.map((v) => v.value)
+      const outputs = split ? `${split} even coins (fewer if a piece would be under dust)` : 'each coin at its own value'
+      let refusal: string
+      try {
+        const round = await manager.renewVtxos(undefined, {
+          thresholdSeconds: thresholdSecs,
+          split: {
+            maxOutputs: Math.max(maxOutputs, split ?? 0),
+            plan: (ctx) => (split ? evenPlan(ctx, split) : shapePlan(values, ctx, maxOutputs)),
+          },
+        })
+        const sats = values.reduce((n, v) => n + v, 0)
+        log.info(`float: operator renewed ${due.length} coin(s) (${sats} sats) in round ${round}${split ? `, split into ${split}` : ''}`)
+        return { round, coins: due.length, sats, outputs }
+      } catch (e) {
+        refusal = (e as Error).message
+        if (!offersEarlyRefresh(refusal) || !manager.quoteEarly || !manager.settle) throw e
+      }
+
+      const quote = await manager.quoteEarly(due)
+      if (!quote) throw new Error(refusal)
+      const coins = quote.inputs.length
+      if (!quote.enough) {
+        throw new Error(
+          `not due yet, and refreshing early takes at least ${quote.minInputSat} sats: arkd's fee (${quote.minInputSat - quote.dustSat}) plus the ${quote.dustSat} a coin has to hold — these coins are worth ${quote.inputSat}`,
+        )
+      }
+      // The fee covers the whole round: arkd charges no more for several outputs.
+      const ctx = {
+        subtotal: BigInt(quote.receiveSat),
+        dust: BigInt(quote.dustSat),
+        outputFeeOn: () => 0n,
+        hasAssets: quote.inputs.some((v) => (v.assets?.length ?? 0) > 0),
+      }
+      const pieces = split ? evenPlan(ctx, split) : shapePlan(quote.inputs.map((v) => v.value), ctx, maxOutputs)
+      if (payFeeSat === undefined || quote.feeSat > payFeeSat) {
+        return {
+          notYetDue:
+            payFeeSat === undefined
+              ? "no coin is near expiry, so arkd won't refresh these for free yet — it will for a fee"
+              : `the price went up from the ${payFeeSat} sats agreed to — nothing was paid`,
+          offer: { coins, sats: quote.inputSat, feeSat: quote.feeSat, receiveSat: quote.receiveSat, outputs: pieces.map(String) },
+        }
+      }
+      const round = await manager.settle(quote.inputs, pieces)
+      log.info(`float: operator paid ${quote.feeSat} sats to renew ${coins} coin(s) (${quote.inputSat} sats) early in round ${round}${split ? `, split into ${split}` : ''}`)
+      return { round, coins, sats: quote.inputSat, outputs, feeSat: quote.feeSat }
+    })
   }
 
   private async threshold(): Promise<number> {
@@ -186,7 +243,7 @@ export class FloatRenewer {
         return out
       } catch (e) {
         const msg = (e as Error).message
-        if (isDeferred(msg) || /below dust threshold/i.test(msg)) log.debug(`float: renewal not admitted yet: ${msg}`)
+        if (isNotYetDue(msg) || /below dust threshold/i.test(msg)) log.debug(`float: renewal not admitted yet: ${msg}`)
         else log.warn(`float: renewal failed, retrying next pass: ${msg}`)
       }
     }
@@ -200,7 +257,7 @@ export class FloatRenewer {
         log.info(`float: recovered swept coins in round ${out.recovered}`)
       } catch (e) {
         const msg = (e as Error).message
-        if (isDeferred(msg) || /no recoverable vtxos|dust threshold/i.test(msg)) log.debug(`float: recovery not admitted yet: ${msg}`)
+        if (isNotYetDue(msg) || /no recoverable vtxos|dust threshold/i.test(msg)) log.debug(`float: recovery not admitted yet: ${msg}`)
         else log.warn(`float: recovery failed: ${msg}`)
       }
     }
@@ -272,5 +329,14 @@ export function lazyFloatManager(deps: {
     getExpiringVtxos: async (ms) => (await get()).manager.getExpiringVtxos(ms),
     renewVtxos: async (cb, options) => (await get()).manager.renewVtxos(cb, options as never),
     recoverVtxos: async () => (await get()).manager.recoverVtxos(),
+    quoteEarly: async (coins) => {
+      const { wallet } = await get()
+      return quoteEarlyRefresh(await deps.operator.getInfo(), coins as EarlyRefreshQuote['inputs'], await wallet.getAddress())
+    },
+    settle: async (inputs, amounts) => {
+      const { wallet } = await get()
+      const address = await wallet.getAddress()
+      return wallet.settle({ inputs, outputs: amounts.map((amount) => ({ address, amount })) })
+    },
   }
 }

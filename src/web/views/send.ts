@@ -3,7 +3,6 @@ import { html, raw, type RawHtml } from '../../lib/html'
 import { layout } from './layout'
 import { copyable, localTime } from './ui'
 import type { OffboardRow } from '../../offboards'
-import type { EarlyRefreshQuote } from '../../early_refresh'
 import {
   classifyVtxos,
   isExpiringSoon,
@@ -14,7 +13,7 @@ import {
   type VtxoBuckets,
 } from '../../send'
 import { AUTO_REFRESH_THRESHOLD_SECONDS } from '../../auto_refresh'
-import { lnDrainInvoiceSat } from 'arkswap-core'
+import { lnDrainInvoiceSat, type EarlyRefreshQuote } from 'arkswap-core'
 
 // "3 days" / "12 hours" / "90 minutes" — the largest unit that divides
 // cleanly, for the Refresh copy here and the FAQ's refresh answer.

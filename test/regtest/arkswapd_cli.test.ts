@@ -147,4 +147,38 @@ describe.skipIf(!ARKD)('arkswap-cli inside the harness arkswapd', () => {
     expect(new Set(coins.map((c) => c.sats)).size).toBeLessThanOrEqual(2) // even, the remainder on one
     expect(cli('ark', 'refresh', '--all', '--split', '1').code).toBe(2)
   }, 300_000)
+
+  test('ark refresh before anything is due: the price, then one fee for the whole float, its shape kept', async () => {
+    const arkd = (...args: string[]) => spawnSync('docker', ['exec', 'arkd', 'arkd', ...args], { encoding: 'utf8' })
+    const floatCoins = () =>
+      (JSON.parse(cli('ark', 'vtxos').out) as { state: string; sats: number }[])
+        .filter((c) => c.state === 'spendable')
+        .map((c) => c.sats)
+        .sort((a, b) => b - a)
+    // Production's two settings, which the harness runs without. Batches live
+    // 2 h here: everything from the last round is an hour away from being due.
+    arkd('settings', 'update', '--settlement-min-expiry-gap', '3600')
+    arkd('fees', 'intent', '--onchain-output', '1000.0')
+    try {
+      const before = floatCoins()
+      expect(before.length).toBeGreaterThan(1)
+
+      const asked = cli('ark', 'refresh', '--all') // no terminal to answer on
+      expect(asked.code).toBe(1)
+      expect(JSON.parse(asked.out).offer).toMatchObject({ feeSat: 1000, coins: before.length })
+      expect(asked.err).toContain('nothing was done')
+      expect(floatCoins()).toEqual(before)
+
+      const paid = cli('ark', 'refresh', '--all', '--yes')
+      expect(paid.code).toBe(0)
+      expect(last(paid.out)).toMatchObject({ feeSat: 1000, coins: before.length })
+      expect(last(paid.out).round).toMatch(/^[0-9a-f]{64}$/)
+      const want = [before[0]! - 1000, ...before.slice(1)].sort((a, b) => b - a)
+      await waitFor('the float back, 1,000 sats lighter', () => (JSON.stringify(floatCoins()) === JSON.stringify(want) ? true : undefined))
+      await mine(1)
+    } finally {
+      arkd('settings', 'update', '--settlement-min-expiry-gap', '0')
+      arkd('fees', 'intent', '--onchain-output', '0.0')
+    }
+  }, 300_000)
 })

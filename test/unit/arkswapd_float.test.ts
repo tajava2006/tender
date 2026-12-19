@@ -187,3 +187,102 @@ describe('FloatRenewer', () => {
     expect(await new FloatRenewer({ manager, lock: new FloatLock(), thresholdSecs: 3 * DAY, dust, log: silent }).pass()).toEqual({ recovered: 'round-r' })
   })
 })
+
+describe("renewNow — the operator's refresh", () => {
+  const EARLY = 'intent deferred: no input warrants a settlement now, an early settlement is accepted for a fee of 1000 sats'
+  const setup = (opts: { refusal?: string | null; feeSat?: number; coins?: number[]; early?: boolean } = {}) => {
+    const values = opts.coins ?? [100_000, 2000, 2000]
+    const seen = { free: 0, paid: [] as { coins: number; amounts: bigint[] }[] }
+    const price = { feeSat: opts.feeSat ?? 1000 }
+    const manager = {
+      getExpiringVtxos: async () => values.map((v) => coin(v, 30 * DAY)) as never,
+      renewVtxos: async () => {
+        seen.free++
+        if (opts.refusal !== null) throw new Error(opts.refusal ?? EARLY)
+        return 'free-round'
+      },
+      recoverVtxos: async () => 'recovered',
+      ...(opts.early === false
+        ? {}
+        : {
+            quoteEarly: async (coins: readonly unknown[]) => {
+              const inputSat = values.reduce((n, v) => n + v, 0)
+              const receiveSat = inputSat - price.feeSat
+              return { inputs: coins, address: 'a', inputSat, feeSat: price.feeSat, receiveSat, minInputSat: price.feeSat + 330, dustSat: 330, enough: receiveSat >= 330 } as never
+            },
+            settle: async (inputs: readonly unknown[], amounts: readonly bigint[]) => {
+              seen.paid.push({ coins: inputs.length, amounts: [...amounts] })
+              return 'paid-round'
+            },
+          }),
+    }
+    const renewer = new FloatRenewer({ manager, lock: new FloatLock(), thresholdSecs: 1320, dust: async () => 330n, log: silent })
+    return { renewer, seen, price }
+  }
+
+  test('free when arkd takes it, even with a fee agreed to', async () => {
+    const { renewer, seen } = setup({ refusal: null })
+    expect(await renewer.renewNow({ all: true, payFeeSat: 1000 })).toMatchObject({ round: 'free-round', coins: 3 })
+    expect(seen.paid).toEqual([])
+  })
+
+  test('not due: the price first, nothing paid; then paid with the float shape kept, the fee off the largest coin', async () => {
+    const { renewer, seen } = setup()
+    expect(await renewer.renewNow({ all: true })).toMatchObject({
+      offer: { coins: 3, sats: 104_000, feeSat: 1000, receiveSat: 103_000, outputs: ['99000', '2000', '2000'] },
+    })
+    expect(seen.paid).toEqual([])
+    expect(await renewer.renewNow({ all: true, payFeeSat: 1000 })).toMatchObject({ round: 'paid-round', feeSat: 1000 })
+    expect(seen.paid).toEqual([{ coins: 3, amounts: [99_000n, 2000n, 2000n] }])
+    expect(seen.free).toBe(2) // the free one is asked for every time
+  })
+
+  test('--split reshapes a paid one too, for the same single fee', async () => {
+    const { renewer, seen } = setup()
+    await renewer.renewNow({ all: true, split: 4, payFeeSat: 1000 })
+    expect(seen.paid[0]!.amounts).toEqual([25_750n, 25_750n, 25_750n, 25_750n])
+  })
+
+  test('a price above the agreed one is offered again, not paid', async () => {
+    const { renewer, seen, price } = setup()
+    price.feeSat = 1500
+    expect(await renewer.renewNow({ all: true, payFeeSat: 1000 })).toMatchObject({ offer: { feeSat: 1500 } })
+    expect(seen.paid).toEqual([])
+  })
+
+  test('too small a float: says from how much', async () => {
+    const { renewer, seen } = setup({ coins: [1200] })
+    const msg = await renewer.renewNow({ all: true, payFeeSat: 1000 }).then(() => '', (e) => (e as Error).message)
+    expect(msg).toContain('at least 1330 sats')
+    expect(seen.paid).toEqual([])
+  })
+
+  test('any other failure, or a server that takes no fee, is the plain error', async () => {
+    for (const refusal of ['intent deferred: no input warrants a settlement now', 'fetch failed']) {
+      const { renewer, seen } = setup({ refusal })
+      expect(await renewer.renewNow({ all: true, payFeeSat: 1000 }).then(() => '', (e) => (e as Error).message)).toBe(refusal)
+      expect(seen.paid).toEqual([])
+    }
+  })
+
+  test('the automatic pass never pays', async () => {
+    const { seen } = setup()
+    const manager = {
+      getExpiringVtxos: async () => [coin(100_000, 600)] as never,
+      renewVtxos: async () => {
+        throw new Error(EARLY)
+      },
+      recoverVtxos: async () => 'r',
+      quoteEarly: async () => {
+        throw new Error('asked for a price')
+      },
+      settle: async () => {
+        seen.paid.push({ coins: 1, amounts: [] })
+        return 'paid-round'
+      },
+    }
+    const renewer = new FloatRenewer({ manager, lock: new FloatLock(), thresholdSecs: 1320, dust: async () => 330n, log: silent })
+    expect(await renewer.pass()).toEqual({})
+    expect(seen.paid).toEqual([])
+  })
+})

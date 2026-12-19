@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { isNotYetDue, startRefresh, tapIntentRegistration } from '../../src/refresh'
+import { isNotYetDue } from 'arkswap-core'
+import { startRefresh, tapIntentRegistration } from '../../src/refresh'
 
 type Phase = 'preparing' | 'registration_attempt'
 
