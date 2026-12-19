@@ -1,4 +1,5 @@
 import { canRecoverOnchain, canSpendOffchain, isSubdust, isVtxoExpiringSoon, type ExtendedVirtualCoin, type RenewalSplitContext } from '@arkade-os/sdk'
+import { MAX_ROUND_INPUTS, isNotYetDue, offersEarlyRefresh, quoteEarlyRefresh, type EarlyRefreshQuote } from 'arkswap-core'
 import type { Logger } from './log.ts'
 
 // The float's upkeep. Every receive is funded from arkswapd's own coins
@@ -93,23 +94,57 @@ export function renewalAnchored(due: readonly ExtendedVirtualCoin[], dust: bigin
   return due.some((v) => canSpendOffchain(v, { timestamp: now }) && !isSubdust(v, dust) && isVtxoExpiringSoon(v, thresholdMs))
 }
 
+/**
+ * The coins one round takes out of `due`: the real ones first, soonest expiry
+ * first, then what can only ride along, largest first, up to the cap. Left to
+ * itself the SDK puts swept coins first, and sub-dust is swept from birth — 50
+ * payments' worth of change filled the round, the coin arkd admits it for
+ * stayed out, and the renewal was deferred on every pass. Riders past the cap
+ * go with the next one.
+ */
+export function roundCoins(due: readonly ExtendedVirtualCoin[], dust: bigint, now = new Date()): ExtendedVirtualCoin[] {
+  const real = (v: ExtendedVirtualCoin) => canSpendOffchain(v, { timestamp: now }) && !isSubdust(v, dust)
+  const expiry = (v: ExtendedVirtualCoin) => v.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER
+  return [
+    ...due.filter(real).sort((a, b) => expiry(a) - expiry(b)),
+    ...due.filter((v) => !real(v)).sort((a, b) => b.value - a.value),
+  ].slice(0, MAX_ROUND_INPUTS)
+}
+
 /** Swept or expired float coins worth recovering on their own: dust or more (sub-dust waits for a renewal to ride). */
 export function recoverableAtLeastDust(coins: readonly ExtendedVirtualCoin[], dust: bigint, now = new Date()): boolean {
   return coins.some((v) => canRecoverOnchain(v, { timestamp: now }) && !isSubdust(v, dust))
 }
 
-/** arkd's answer to an intent no input warrants yet (the expiry gap). */
-const isDeferred = (msg: string): boolean => /intent deferred/i.test(msg)
+export interface RenewNowOptions {
+  /** Every coin, not just the due ones. */
+  all: boolean
+  /** Reshape into this many even coins. */
+  split?: number
+  /** The fee the operator agreed to pay arkd if the refresh is not due yet. */
+  payFeeSat?: number
+}
+
+/** What the operator's refresh came to: a round, or the price of one that isn't due. */
+export type RenewNowResult =
+  /** `left`: coins past the round's cap, for the next one. */
+  | { round: string; coins: number; sats: number; outputs: string; feeSat?: number; left?: number }
+  | { notYetDue: string; offer: { coins: number; sats: number; feeSat: number; receiveSat: number; outputs: string[] } }
 
 export interface FloatManager {
   /** The SDK wallet over the float (the operator CLI's sends and offboards). */
   wallet?(): Promise<import('@arkade-os/sdk').Wallet>
   getExpiringVtxos(thresholdMs?: number): Promise<ExtendedVirtualCoin[]>
+  /** Renew exactly these coins (those still unspent), in one round. */
   renewVtxos(
-    eventCallback?: undefined,
+    coins: readonly ExtendedVirtualCoin[],
     options?: { thresholdSeconds?: number; split?: { maxOutputs: number; plan(ctx: RenewalSplitContext): readonly bigint[] } },
   ): Promise<string>
   recoverVtxos(): Promise<string>
+  /** The price of a round for `coins` before any of them is due (null = arkd has none). */
+  quoteEarly?(coins: readonly ExtendedVirtualCoin[]): Promise<EarlyRefreshQuote | null>
+  /** Exactly these coins into these amounts on our own address; what is missing is the fee. */
+  settle?(inputs: EarlyRefreshQuote['inputs'], amounts: readonly bigint[]): Promise<string>
 }
 
 /** One renewal pass, run from the scanner. Never throws — upkeep failing must not stop the swap scan. */
@@ -132,27 +167,69 @@ export class FloatRenewer {
   /**
    * The operator's refresh (arkswap-cli ark refresh): the coins due now, as the
    * pass would — or `all` of them, each into a fresh batch at its own value.
-   * Throws (unlike pass) so the CLI shows why nothing happened; arkd defers an
-   * intent with no coin inside its expiry gap.
+   * Throws (unlike pass) so the CLI shows why nothing happened.
+   *
+   * Free first, always. arkd defers an intent with no coin inside its expiry
+   * gap, but our arkd takes one then for its withdrawal fee (arkswap-core's
+   * early_refresh.ts): that comes back as an offer, and is paid only on a call
+   * that agrees to it (`payFeeSat`, the most it may cost). pass() never pays.
    */
-  async renewNow(all: boolean, split?: number): Promise<{ round: string; coins: number; sats: number; outputs: string }> {
+  async renewNow({ all, split, payFeeSat }: RenewNowOptions): Promise<RenewNowResult> {
     const { manager, lock, log } = this.d
     const thresholdSecs = all ? 100 * 365 * 86_400 : await this.threshold()
-    const due = await manager.getExpiringVtxos(thresholdSecs * 1000)
-    if (due.length === 0) throw new Error(all ? 'the float holds no renewable coin' : `no coin is due (renewal threshold ${thresholdSecs}s of batch life left) — use --all to renew every coin`)
-    const values = due.map((v) => v.value)
-    const round = await lock.run(() =>
-      manager.renewVtxos(undefined, {
-        thresholdSeconds: thresholdSecs,
-        split: {
-          maxOutputs: Math.max(this.d.maxOutputs ?? 16, split ?? 0),
-          plan: (ctx) => (split ? evenPlan(ctx, split) : shapePlan(values, ctx, this.d.maxOutputs ?? 16)),
-        },
-      }),
-    )
-    const sats = values.reduce((n, v) => n + v, 0)
-    log.info(`float: operator renewed ${due.length} coin(s) (${sats} sats) in round ${round}${split ? `, split into ${split}` : ''}`)
-    return { round, coins: due.length, sats, outputs: split ? `${split} even coins (fewer if a piece would be under dust)` : 'each coin at its own value' }
+    const maxOutputs = this.d.maxOutputs ?? 16
+    return lock.run(async () => {
+      const due = await manager.getExpiringVtxos(thresholdSecs * 1000)
+      if (due.length === 0) throw new Error(all ? 'the float holds no renewable coin' : `no coin is due (renewal threshold ${thresholdSecs}s of batch life left) — use --all to renew every coin`)
+      const picked = roundCoins(due, await this.d.dust())
+      const values = picked.map((v) => v.value)
+      const outputs = split ? `${split} even coins (fewer if a piece would be under dust)` : 'each coin at its own value'
+      let refusal: string
+      try {
+        const round = await manager.renewVtxos(picked, {
+          thresholdSeconds: thresholdSecs,
+          split: {
+            maxOutputs: Math.max(maxOutputs, split ?? 0),
+            plan: (ctx) => (split ? evenPlan(ctx, split) : shapePlan(values, ctx, maxOutputs)),
+          },
+        })
+        const sats = values.reduce((n, v) => n + v, 0)
+        log.info(`float: operator renewed ${picked.length} coin(s) (${sats} sats) in round ${round}${split ? `, split into ${split}` : ''}`)
+        return { round, coins: picked.length, sats, outputs, ...(due.length > picked.length ? { left: due.length - picked.length } : {}) }
+      } catch (e) {
+        refusal = (e as Error).message
+        if (!offersEarlyRefresh(refusal) || !manager.quoteEarly || !manager.settle) throw e
+      }
+
+      const quote = await manager.quoteEarly(due)
+      if (!quote) throw new Error(refusal)
+      const coins = quote.inputs.length
+      if (!quote.enough) {
+        throw new Error(
+          `not due yet, and refreshing early takes at least ${quote.minInputSat} sats: arkd's fee (${quote.minInputSat - quote.dustSat}) plus the ${quote.dustSat} a coin has to hold — these coins are worth ${quote.inputSat}`,
+        )
+      }
+      // The fee covers the whole round: arkd charges no more for several outputs.
+      const ctx = {
+        subtotal: BigInt(quote.receiveSat),
+        dust: BigInt(quote.dustSat),
+        outputFeeOn: () => 0n,
+        hasAssets: quote.inputs.some((v) => (v.assets?.length ?? 0) > 0),
+      }
+      const pieces = split ? evenPlan(ctx, split) : shapePlan(quote.inputs.map((v) => v.value), ctx, maxOutputs)
+      if (payFeeSat === undefined || quote.feeSat > payFeeSat) {
+        return {
+          notYetDue:
+            payFeeSat === undefined
+              ? "no coin is near expiry, so arkd won't refresh these for free yet — it will for a fee"
+              : `the price went up from the ${payFeeSat} sats agreed to — nothing was paid`,
+          offer: { coins, sats: quote.inputSat, feeSat: quote.feeSat, receiveSat: quote.receiveSat, outputs: pieces.map(String) },
+        }
+      }
+      const round = await manager.settle(quote.inputs, pieces)
+      log.info(`float: operator paid ${quote.feeSat} sats to renew ${coins} coin(s) (${quote.inputSat} sats) early in round ${round}${split ? `, split into ${split}` : ''}`)
+      return { round, coins, sats: quote.inputSat, outputs, feeSat: quote.feeSat }
+    })
   }
 
   private async threshold(): Promise<number> {
@@ -174,19 +251,20 @@ export class FloatRenewer {
     }
     if (renewalAnchored(due, dust, thresholdSecs * 1000)) {
       try {
-        const values = due.map((v) => v.value)
+        const coins = roundCoins(due, dust)
+        const values = coins.map((v) => v.value)
         out.renewed = await lock.run(() =>
-          manager.renewVtxos(undefined, {
+          manager.renewVtxos(coins, {
             thresholdSeconds: thresholdSecs,
             split: { maxOutputs: this.d.maxOutputs ?? 16, plan: (ctx) => shapePlan(values, ctx, this.d.maxOutputs ?? 16) },
           }),
         )
-        log.info(`float: renewed ${due.length} coin(s) (${values.reduce((n, v) => n + v, 0)} sats) in round ${out.renewed}`)
+        log.info(`float: renewed ${coins.length} coin(s) (${values.reduce((n, v) => n + v, 0)} sats) in round ${out.renewed}`)
         // The swept and sub-dust coins rode along: nothing is left to recover.
         return out
       } catch (e) {
         const msg = (e as Error).message
-        if (isDeferred(msg) || /below dust threshold/i.test(msg)) log.debug(`float: renewal not admitted yet: ${msg}`)
+        if (isNotYetDue(msg) || /below dust threshold/i.test(msg)) log.debug(`float: renewal not admitted yet: ${msg}`)
         else log.warn(`float: renewal failed, retrying next pass: ${msg}`)
       }
     }
@@ -200,7 +278,7 @@ export class FloatRenewer {
         log.info(`float: recovered swept coins in round ${out.recovered}`)
       } catch (e) {
         const msg = (e as Error).message
-        if (isDeferred(msg) || /no recoverable vtxos|dust threshold/i.test(msg)) log.debug(`float: recovery not admitted yet: ${msg}`)
+        if (isNotYetDue(msg) || /no recoverable vtxos|dust threshold/i.test(msg)) log.debug(`float: recovery not admitted yet: ${msg}`)
         else log.warn(`float: recovery failed: ${msg}`)
       }
     }
@@ -248,6 +326,20 @@ export function lazyFloatManager(deps: {
     },
   )
   let built: Promise<{ wallet: import('@arkade-os/sdk').Wallet; manager: import('@arkade-os/sdk').VtxoManager }> | undefined
+  // The manager picks its own coins from the wallet's list: show it only `coins`.
+  const holding = (wallet: import('@arkade-os/sdk').Wallet, coins: readonly ExtendedVirtualCoin[]) => {
+    const keys = new Set(coins.map((v) => `${v.txid}:${v.vout}`))
+    return new Proxy(wallet, {
+      get(target, prop) {
+        if (prop === 'getSpendableVtxos') {
+          return async (...args: Parameters<typeof target.getSpendableVtxos>) =>
+            (await target.getSpendableVtxos(...args)).filter((v) => keys.has(`${v.txid}:${v.vout}`))
+        }
+        const value = Reflect.get(target, prop, target) as unknown
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
   const get = () => {
     built ??= (async () => {
       const { InMemoryContractRepository, InMemoryWalletRepository, VtxoManager, Wallet } = await import('@arkade-os/sdk')
@@ -270,7 +362,20 @@ export function lazyFloatManager(deps: {
   return {
     wallet: async () => (await get()).wallet,
     getExpiringVtxos: async (ms) => (await get()).manager.getExpiringVtxos(ms),
-    renewVtxos: async (cb, options) => (await get()).manager.renewVtxos(cb, options as never),
+    renewVtxos: async (coins, options) => {
+      const { wallet } = await get()
+      const { VtxoManager } = await import('@arkade-os/sdk')
+      return new VtxoManager(holding(wallet, coins), false).renewVtxos(undefined, options as never)
+    },
     recoverVtxos: async () => (await get()).manager.recoverVtxos(),
+    quoteEarly: async (coins) => {
+      const { wallet } = await get()
+      return quoteEarlyRefresh(await deps.operator.getInfo(), coins as EarlyRefreshQuote['inputs'], await wallet.getAddress())
+    },
+    settle: async (inputs, amounts) => {
+      const { wallet } = await get()
+      const address = await wallet.getAddress()
+      return wallet.settle({ inputs, outputs: amounts.map((amount) => ({ address, amount })) })
+    },
   }
 }

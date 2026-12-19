@@ -91,6 +91,3 @@ export async function startRefresh(args: {
     off()
   }
 }
-
-/** arkd refuses a refresh while every coin still has a long way to expiry (the expiry-gap rule). */
-export const isNotYetDue = (message: string): boolean => /intent deferred/i.test(message)

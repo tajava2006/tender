@@ -46,6 +46,17 @@ describe('historyView', () => {
     expect(out).not.toContain('Older »')
   })
 
+  test('an early refresh shows the coin that came back and its fee, with no sign', () => {
+    const out = historyView({
+      page: { rows: [row({ kind: 'refresh', amount_msat: 49_099_000, fees_msat: 1_000_000 })], next: null },
+      isFirstPage: true,
+    }).value
+    expect(out).toContain('Early refresh')
+    expect(out).toContain('49,099 sats')
+    expect(out).not.toContain('+49,099')
+    expect(out).toContain('1,000')
+  })
+
   test('pager links carry the cursor and the latest link off the first page', () => {
     const out = historyView({
       page: { rows: [row({})], next: { createdAt: 1721900000, id: 1 } },

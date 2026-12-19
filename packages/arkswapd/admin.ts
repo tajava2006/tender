@@ -266,7 +266,7 @@ export class AdminService {
     } catch {
       throw new Error(`not a ${config.network} bitcoin address: ${address || '(missing)'}`)
     }
-    const info = await signer.getInfo()
+    const info = await signer.getInfo(true) // the fee as it is now, not a cached one
     const dust = Number(info.dust)
     const fee = (sats: number) => Number(new Estimator(info.fees.intentFee).evalOnchainOutput({ amount: BigInt(sats), script: '' }).satoshis)
     return this.d.floatLock.run(async () => {
@@ -292,18 +292,26 @@ export class AdminService {
       }
       if (params.dryRun) return { dryRun: true, ...plan }
       const wallet = await this.wallet()
-      const txid = await new Ramps(wallet).offboard(address, info.fees, all ? undefined : BigInt(amount))
+      // Ramps takes the fee out of what it is handed: add it, so `amount` arrives.
+      const txid = await new Ramps(wallet).offboard(address, info.fees, all ? undefined : BigInt(amount + fee(amount)))
       this.d.log.info(`admin: offboard ${amount} sats → ${address} (${txid})`)
       return { txid, ...plan }
     })
   }
 
-  /** Renew now: the coins due (as the automatic renewal would), or every coin. */
-  async arkRefresh(params: { all?: boolean; split?: number }) {
+  /**
+   * Renew now: the coins due (as the automatic renewal would), or every coin.
+   * When that isn't free yet the answer is the price; calling again with it as
+   * `payFeeSat` pays it (FloatRenewer.renewNow).
+   */
+  async arkRefresh(params: { all?: boolean; split?: number; payFeeSat?: number }) {
     if (params.split !== undefined && (!Number.isInteger(params.split) || params.split < 2 || params.split > 64)) {
       throw new Error('--split is a whole number of coins from 2 to 64')
     }
-    return this.d.renewer.renewNow(Boolean(params.all), params.split)
+    if (params.payFeeSat !== undefined && (!Number.isSafeInteger(params.payFeeSat) || params.payFeeSat < 1)) {
+      throw new Error('payFeeSat is the whole number of sats agreed to')
+    }
+    return this.d.renewer.renewNow({ all: Boolean(params.all), split: params.split, payFeeSat: params.payFeeSat })
   }
 
   // ---- onchain (the fuel wallet) -----------------------------------------

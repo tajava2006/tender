@@ -30,6 +30,8 @@ interface Command {
   params: (pos: string[], f: Flags) => Record<string, unknown>
   /** Moves money: show the plan, ask, then send (unless --dry-run / --yes). */
   spends?: boolean
+  /** Free, unless the daemon answers with a price: show it, ask, then pay it (--yes skips the question). */
+  offers?: boolean
 }
 
 const sats = (s: string | undefined, what: string): number => {
@@ -155,20 +157,26 @@ refused (the plan says how much fits). Takes a round — minutes, not seconds.`,
   },
   {
     name: 'ark refresh',
-    usage: 'ark refresh [--all] [--split <n>]',
+    usage: 'ark refresh [--all] [--split <n>] [--yes]',
     summary: 'renew float coins in a round now (optionally reshaped into n coins)',
     details: `arkswapd renews on its own: every scanner pass, a coin with less batch life left
 than the renewal threshold (≈3.1 days on mainnet — enough to keep funding VHTLC
 receives) goes into a fresh batch, keeping the float's coin sizes. This runs that
-now. --all renews every coin; arkd defers a round with no coin inside its expiry
-gap, so --all on a fresh float is refused until one is close enough.
+now. --all renews every coin. A refresh is free once some coin is inside arkd's
+expiry gap. Before that arkd takes one for its withdrawal fee: the free refresh is
+always tried first, then the price is shown and you are asked (--yes pays it
+without asking). The automatic renewal never pays.
 Recoverable (swept) coins come back on the same pass.
 --split <n> makes the round's outputs n even coins instead (2–64; fewer when a
 piece would be under dust). Receives spend whole coins, so the number of coins
 is how many receives can be funded at once — reshape after an offboard, whose
 change comes back as one coin: \`ark refresh --all --split 8\`.`,
     method: 'ark.refresh',
-    params: (_p, f) => ({ all: f.all, split: f.split }),
+    params: (_p, f) => {
+      if (f.dryRun) throw new UsageError("ark refresh has no --dry-run: it is free, or it shows the price and asks")
+      return { all: f.all, split: f.split }
+    },
+    offers: true,
   },
   {
     name: 'onchain address',
@@ -245,7 +253,8 @@ function usage(): string {
     lines.push('')
   }
   lines.push(
-    'Spending commands (send, sweep, offboard) print their plan and ask before sending.',
+    'Spending commands (send, sweep, offboard) print their plan and ask before sending;',
+    'so does ark refresh when it is not free yet.',
     '  --dry-run   print the plan, send nothing',
     '  --yes, -y   don\'t ask (needed when stdin is not a terminal)',
     '  --force     onchain: spend the fuel even while a swap is enforced on chain',
@@ -362,6 +371,30 @@ async function confirm(question: string): Promise<boolean> {
   }
 }
 
+/** Asks before money moves; says why when it can't or the answer is no. */
+async function agreed(question: string, verb: string): Promise<boolean> {
+  if (!process.stdin.isTTY) {
+    console.error(`arkswap-cli: stdin is not a terminal, so nothing was done; pass --yes to ${verb} without asking`)
+    return false
+  }
+  if (await confirm(`${question} [y/N] `)) return true
+  console.error(`nothing was done`)
+  return false
+}
+
+/** A command that is free or comes back with a price. A price that rose while it was being agreed to is asked again. */
+async function runOffered(conn: { port: number; cookie: string }, cmd: Command, params: Record<string, unknown>, yes: boolean): Promise<number> {
+  let result = (await call(conn, cmd.method, params)) as { offer?: { feeSat: number } }
+  print(result)
+  while (result.offer) {
+    const { feeSat } = result.offer
+    if (!yes && !(await agreed(`Pay ${feeSat} sats and refresh now?`, 'pay'))) return 1
+    result = (await call(conn, cmd.method, { ...params, payFeeSat: feeSat })) as typeof result
+    print(result)
+  }
+  return 0
+}
+
 export async function main(argv: string[]): Promise<number> {
   let parsed: ReturnType<typeof parse>
   try {
@@ -399,6 +432,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   try {
     const conn = connection(flags.config)
+    if (found.cmd.offers) return await runOffered(conn, found.cmd, params, flags.yes)
     if (!found.cmd.spends) {
       print(await call(conn, found.cmd.method, params))
       return 0
@@ -406,16 +440,7 @@ export async function main(argv: string[]): Promise<number> {
     const plan = await call(conn, found.cmd.method, { ...params, dryRun: true })
     print(plan)
     if (flags.dryRun) return 0
-    if (!flags.yes) {
-      if (!process.stdin.isTTY) {
-        console.error('arkswap-cli: not sending — stdin is not a terminal; pass --yes to send without asking')
-        return 1
-      }
-      if (!(await confirm('Send this? [y/N] '))) {
-        console.error('not sent')
-        return 1
-      }
-    }
+    if (!flags.yes && !(await agreed('Send this?', 'send'))) return 1
     print(await call(conn, found.cmd.method, params))
     return 0
   } catch (e) {

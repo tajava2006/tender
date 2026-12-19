@@ -13,6 +13,7 @@ const KIND_LABEL: Record<HistoryRow['kind'], string> = {
   ark_send: 'Ark',
   onboard: 'Onchain in',
   offboard: 'Onchain out',
+  refresh: 'Early refresh',
 }
 
 // amount_msat is a whole-sat multiple everywhere today, but render sub-sat
@@ -58,7 +59,8 @@ export function historyView(args: { page: HistoryPage; isFirstPage: boolean }): 
   const { page, isFirstPage } = args
 
   const rows = page.rows.map((row) => {
-    const sign = row.direction === 'in' ? '+' : '−'
+    // a refresh hands the same money back: only its fee left the wallet
+    const sign = row.kind === 'refresh' ? '' : row.direction === 'in' ? '+' : '−'
     const muted = row.state === 'expired' || row.state === 'failed'
     return html`<tr class="${muted ? 'dim' : ''}">
       <td>${localTime(row.created_at * 1000)}</td>
@@ -78,7 +80,8 @@ export function historyView(args: { page: HistoryPage; isFirstPage: boolean }): 
   const body = html`
     <p class="muted">
       Every rail Tender executes or observes: NWC & web Lightning, noffer/zap
-      receives, Ark offchain sends, onchain deposits (boarding) and offboards.
+      receives, Ark offchain sends, onchain deposits (boarding), offboards and
+      refreshes paid for early (the free ones move nothing, so they aren't listed).
       Newest first. Amounts are the nominal; fees are Tender's cost on top.
     </p>
     ${page.rows.length === 0

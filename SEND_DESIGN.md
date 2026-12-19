@@ -310,6 +310,25 @@ in the wiring: 30-min failure backoff, and a 12h quiet period after each
 success (rebirth-loop bound if expiry ≤ window; also spaces >50-VTXO
 multi-batch folds).
 
+**Before it is due, for a fee (2026-12):** the button always asks for the free
+refresh first. Only when the server refuses it for being early *and* names a fee
+does the page offer to pay (`src/early_refresh.ts`): the server's withdrawal fee
+(`onchainOutput`, read live from `/v1/info` — an early round costs the server what
+an offboard does), taken from the one coin that comes back. The least that can go
+in is that fee plus dust, and dust is then all that is left; the page says so with
+the live numbers. Rules:
+
+- The automatic refresh and the SDK backstop never pay: they call `settle()`
+  without params, and only an answered offer reaches the paid path.
+- Accepting tries the free refresh once more first, so a page left open for
+  days cannot charge for a refresh that has become free. No answer is not a
+  refusal: it never moves on to paying.
+- An offer is good once and caps the charge. A higher fee is shown again, not
+  charged; one paid refresh at a time.
+- Boarding UTXOs stay out of it: confirmed ones make the free refresh go through.
+- `paid_refreshes` is written before the intent is registered, for the exit
+  vault (EXIT_DESIGN.md "absorbed") and `/history`.
+
 - **Call: `wallet.settle()` with no params.** Per the ASP operator workspace's
   `SETTLEMENT_TRIGGERS.md` (trigger #1 — not in this repo), the no-param
   path sweeps **all** non-expired boarding inputs + **all** VTXOs

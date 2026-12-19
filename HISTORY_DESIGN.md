@@ -20,7 +20,8 @@ remnant of a removed RPC. So the bridge keeps its own ledger.
   NIP-47-shaped row, one ledger row); different consumers, cheap storage.
 - **Mirrored kinds are a cache, never a second source of truth.**
   `nwc_ln` ← `transactions` (ref = `request_event_id`) and `offboard` ←
-  `offboards` (ref = row id) get ONE insert at creation; every later state
+  `offboards` (ref = row id; `refresh` ← `paid_refreshes` likewise, early
+  refreshes only — a free one moves no money) get ONE insert at creation; every later state
   transition reaches history exclusively via `syncHistoryFromSources()` — two
   idempotent `UPDATE … FROM` statements run before each /history read. The
   alternative (pairing a history UPDATE with each of the ~6 transition sites

@@ -24,6 +24,7 @@ import {
   parseHistoryCursor,
   recordArkSend,
   recordOffboard,
+  recordPaidRefresh,
   settleWebLn,
   syncHistoryFromSources,
 } from '../history'
@@ -94,6 +95,7 @@ import {
   sendConfirmView,
   sendResultView,
   submittedView,
+  refreshOfferView,
   refreshResultView,
   renderOffboardsFragment,
 } from './views/send'
@@ -119,7 +121,10 @@ import {
   markOffboardSettled,
 } from '../offboards'
 import { sendSelected, splitHotPocket } from '../wallet_spend'
-import { isNotYetDue, startRefresh, type IntentTap, type SettleOutcome } from '../refresh'
+import { startRefresh, type IntentTap, type RefreshOutcome, type SettleOutcome } from '../refresh'
+import { isNotYetDue, offersEarlyRefresh, quoteEarlyRefresh, type EarlyRefreshQuote } from 'arkswap-core'
+import { OfferBook, payForRefresh } from '../early_refresh'
+import { createPaidRefresh, failPaidRefresh, settlePaidRefresh } from '../paid_refreshes'
 
 export interface SwrCaches {
   balance: AsyncCache<WalletBalance>
@@ -271,6 +276,12 @@ export function createWebApp(deps: WebServerDeps): WebApp {
     serverOverrides,
   } = deps
   const canImport = openImage !== undefined && startAccount !== undefined
+
+  // Early refreshes (src/early_refresh.ts): the offer on screen, and whether a
+  // paid one is under way — its round takes minutes, and paying for a second
+  // meanwhile would buy nothing.
+  const refreshOffers = new OfferBook()
+  let payingRefresh = false
 
   const redirectToSetup = (): Response => seeOther('/setup')
 
@@ -1675,36 +1686,22 @@ export function createWebApp(deps: WebServerDeps): WebApp {
         // (src/refresh.ts): accepted → "submitted" and the round completes in
         // the background (balance follows over SSE); refused → why. arkd's
         // expiry-gap rule refuses while every coin has a long way to expiry —
-        // a normal answer, not a failure. Not a money-out action → no durable row.
+        // a normal answer, not a failure, and where the server takes a fee
+        // instead the page offers that. The offer posts back here with its id
+        // (src/early_refresh.ts); without one nothing is ever paid.
         POST: async (req) => {
           const csrf = csrfGuard(req)
           if (csrf) return csrf
           const r = requireReady()
           if (!r.ok) return r.response
           const ready = r.ready
+          const offerId = (await req.formData().catch(() => null))?.get('offer')
+          const agreedFeeSat = typeof offerId === 'string' ? refreshOffers.take(offerId) : null
+
           const refreshCaches = (): void => {
             void ready.caches.balance.refresh()
             void ready.caches.sendData.refresh()
           }
-          const outcome = await startRefresh({
-            tap: ready.intentTap,
-            settle: (hooks) =>
-              ready.wallet.settle(undefined, undefined, hooks).then(async (txid) => {
-                // Same post-consolidation split the auto-refresh does — the
-                // manual button must not leave a differently-shaped wallet.
-                try {
-                  await splitHotPocket({
-                    wallet: ready.wallet,
-                    db,
-                    arkInfo: await ready.arkProvider.getInfo(),
-                  })
-                } catch (err) {
-                  console.warn('refresh: hot pocket split failed (wallet is consolidated):', err)
-                }
-                return txid
-              }),
-            answerWithinMs: REFRESH_ANSWER_WITHIN_MS,
-          })
           const logOutcome = (res: SettleOutcome): void => {
             if (res.ok) {
               console.log(`refresh: consolidated — arkTxid ${res.txid}`)
@@ -1712,54 +1709,165 @@ export function createWebApp(deps: WebServerDeps): WebApp {
             } else if (isNotYetDue(errMsg(res.err))) console.log('refresh: not due yet — the server declined it')
             else console.error(`refresh failed: ${errMsg(res.err)}`)
           }
+          // Same post-consolidation split the auto-refresh does — the manual
+          // button must not leave a differently-shaped wallet.
+          const split = async (): Promise<void> => {
+            try {
+              await splitHotPocket({ wallet: ready.wallet, db, arkInfo: await ready.arkProvider.getInfo() })
+            } catch (err) {
+              console.warn('refresh: hot pocket split failed (wallet is consolidated):', err)
+            }
+          }
+          // One answer has to cover both attempts of a paid refresh.
+          const deadline = Date.now() + REFRESH_ANSWER_WITHIN_MS
+          const start = (settle: Parameters<typeof startRefresh>[0]['settle']): Promise<RefreshOutcome> =>
+            startRefresh({
+              tap: ready.intentTap,
+              settle,
+              answerWithinMs: Math.max(1_000, deadline - Date.now()),
+            })
 
-          switch (outcome.kind) {
-            case 'submitted':
-              void outcome.done.then(logOutcome)
-              return htmlResponse(
-                refreshResultView({
-                  pill: 'pending',
-                  word: 'Submitted',
-                  detail:
-                    'The Ark server accepted the refresh. It lands with the next settlement round, ' +
-                    'usually within a few minutes, and the balance updates on its own when it does.',
-                }),
-              )
-            case 'no-answer':
-              void outcome.done.then(logOutcome)
-              return htmlResponse(
-                refreshResultView({
-                  pill: 'pending',
-                  word: 'No answer yet',
-                  detail:
-                    'The Ark server has not answered yet (a slow connection, or the wallet is still ' +
-                    'preparing). Nothing to do here: if the refresh goes through, the balance updates ' +
-                    'on its own; if not, nothing changes.',
-                }),
-              )
-            case 'settled':
-              logOutcome({ ok: true, txid: outcome.txid })
-              return htmlResponse(
-                refreshResultView({ pill: 'settled', word: 'Done', detail: `Consolidated — arkTxid ${outcome.txid}` }),
-              )
-            case 'rejected': {
-              const msg = errMsg(outcome.err)
-              if (isNotYetDue(msg)) {
-                logOutcome({ ok: false, err: outcome.err })
+          const free = (): Promise<RefreshOutcome> =>
+            start(async (hooks) => {
+              const txid = await ready.wallet.settle(undefined, undefined, hooks)
+              await split()
+              return txid
+            })
+          const quote = async (): Promise<EarlyRefreshQuote | null> =>
+            quoteEarlyRefresh(
+              await ready.arkProvider.getInfo(),
+              await ready.wallet.getSpendableVtxos({ withRecoverable: true, genericallySpendableOnly: true }),
+              await ready.wallet.getAddress(),
+            )
+          const pay = (q: EarlyRefreshQuote): Promise<RefreshOutcome> => {
+            const id = createPaidRefresh(db, {
+              inputs: q.inputs.map((v) => `${v.txid}:${v.vout}`),
+              outputSat: q.receiveSat,
+              feeSat: q.feeSat,
+            })
+            recordPaidRefresh(db, { paidRefreshId: id, outputSat: q.receiveSat, feeSat: q.feeSat })
+            return start(async (hooks) => {
+              try {
+                const txid = await ready.wallet.settle(
+                  { inputs: q.inputs, outputs: [{ address: q.address, amount: BigInt(q.receiveSat) }] },
+                  undefined,
+                  hooks,
+                )
+                settlePaidRefresh(db, id, txid)
+                console.log(`refresh: paid ${q.feeSat} sats to refresh ${q.inputSat} sats early`)
+                await split()
+                return txid
+              } catch (err) {
+                failPaidRefresh(db, id, errMsg(err))
+                throw err
+              } finally {
+                payingRefresh = false
+              }
+            })
+          }
+
+          const offer = (q: EarlyRefreshQuote, repriced = false): Response =>
+            htmlResponse(
+              refreshOfferView({ quote: q, offerId: q.enough ? refreshOffers.issue(q.feeSat) : null, repriced }),
+            )
+          const notYet = (): Response =>
+            htmlResponse(
+              refreshResultView({
+                pill: 'preconfirmed',
+                word: 'Not yet',
+                detail:
+                  'Your coins still have plenty of time before they expire, so the Ark server ' +
+                  'is not refreshing them yet. The wallet refreshes them on its own as they get ' +
+                  'closer to expiry.',
+              }),
+            )
+          const answer = (outcome: RefreshOutcome, paid: EarlyRefreshQuote | null): Response => {
+            switch (outcome.kind) {
+              case 'submitted':
+                void outcome.done.then(logOutcome)
                 return htmlResponse(
                   refreshResultView({
-                    pill: 'preconfirmed',
-                    word: 'Not yet',
+                    pill: 'pending',
+                    word: 'Submitted',
                     detail:
-                      'Your coins still have plenty of time before they expire, so the Ark server ' +
-                      'is not refreshing them yet. The wallet refreshes them on its own as they get ' +
-                      'closer to expiry.',
+                      `The Ark server accepted the refresh${paid ? ` for ${paid.feeSat.toLocaleString()} sats` : ''}. ` +
+                      'It lands with the next settlement round, ' +
+                      'usually within a few minutes, and the balance updates on its own when it does.',
                   }),
                 )
+              case 'no-answer':
+                void outcome.done.then(logOutcome)
+                return htmlResponse(
+                  refreshResultView({
+                    pill: 'pending',
+                    word: 'No answer yet',
+                    detail:
+                      'The Ark server has not answered yet (a slow connection, or the wallet is still ' +
+                      'preparing). Nothing to do here: if the refresh goes through, the balance updates ' +
+                      'on its own; if not, nothing changes.',
+                  }),
+                )
+              case 'settled':
+                logOutcome({ ok: true, txid: outcome.txid })
+                return htmlResponse(
+                  refreshResultView({ pill: 'settled', word: 'Done', detail: `Consolidated — arkTxid ${outcome.txid}` }),
+                )
+              case 'rejected': {
+                logOutcome({ ok: false, err: outcome.err })
+                const msg = errMsg(outcome.err)
+                if (!paid && isNotYetDue(msg)) return notYet()
+                return htmlResponse(
+                  refreshResultView({
+                    pill: 'failed',
+                    word: 'Failed',
+                    detail: paid ? `Nothing was charged and your coins are unchanged. ${msg}` : msg,
+                  }),
+                  { status: 400 },
+                )
               }
-              console.error(`refresh failed: ${msg}`)
-              return htmlResponse(refreshResultView({ pill: 'failed', word: 'Failed', detail: msg }), { status: 400 })
             }
+          }
+
+          if (payingRefresh) {
+            return htmlResponse(
+              refreshResultView({
+                pill: 'pending',
+                word: 'Already under way',
+                detail:
+                  'An early refresh you paid for is waiting for its round. The balance updates on its own when it lands.',
+              }),
+            )
+          }
+
+          if (agreedFeeSat === null) {
+            const outcome = await free()
+            if (outcome.kind === 'rejected' && offersEarlyRefresh(errMsg(outcome.err))) {
+              const q = await quote()
+              if (q) {
+                logOutcome({ ok: false, err: outcome.err })
+                return offer(q)
+              }
+            }
+            return answer(outcome, null)
+          }
+
+          payingRefresh = true
+          let res: Awaited<ReturnType<typeof payForRefresh>> | undefined
+          try {
+            res = await payForRefresh({ agreedFeeSat, free, quote, pay })
+          } finally {
+            // once paid, the settle itself clears it
+            if (res?.kind !== 'paid') payingRefresh = false
+          }
+          switch (res.kind) {
+            case 'free':
+              return answer(res.outcome, null)
+            case 'paid':
+              return answer(res.outcome, res.quote)
+            case 'repriced':
+              return offer(res.quote, true)
+            case 'unavailable':
+              return res.quote ? offer(res.quote) : notYet()
           }
         },
       },

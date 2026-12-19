@@ -138,10 +138,20 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('the executor on a receive: the
     const userFuel = await OnchainWallet.create(user, 'regtest', chain)
     await wallet.call('sendtoaddress', [userFuel.address, 0.002])
     await waitFor('the user’s fuel confirmed', async () => ((await chain.getCoins(userFuel.address)).length > 0 ? true : undefined))
-    const session = await Unroll.Session.create({ txid: txid!, vout: Number(vout) }, userFuel, chain, signer.indexer)
-    for await (const _ of session) {
-      /* to DONE */
-    }
+    // arkd answers a spent vtxo showing up on chain with its checkpoint, so it can bump the same
+    // parent first and our package loses the anchor. The bridge's reconciler starts over then; so do we.
+    await waitFor('the unroll', async () => {
+      try {
+        const session = await Unroll.Session.create({ txid: txid!, vout: Number(vout) }, userFuel, chain, signer.indexer)
+        for await (const _ of session) {
+          /* to DONE */
+        }
+        return true
+      } catch (err) {
+        if (!/rejecting replacement/.test(String(err))) throw err
+        console.log(`lost an anchor race, starting over: ${err instanceof Error ? err.message : err}`)
+      }
+    })
     await waitFor('the executor at csv_wait', async () => {
       await executor.scan()
       return store.get(init.swapId)?.onchain?.stage === 'csv_wait' ? true : undefined

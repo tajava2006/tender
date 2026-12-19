@@ -158,6 +158,23 @@ export interface AbsorptionCandidate {
 }
 
 /**
+ * A round's outputs for us = live vtxos whose commitmentTxIds are exactly this
+ * commitment (the SDK's own settlement correlation). Children spent onward or
+ * received C-descendants carry different/multiple ids and drop out, which can
+ * only break an equality — the safe direction.
+ */
+function createdSat(
+  liveVtxos: readonly Pick<VirtualCoin, 'value' | 'commitmentTxIds'>[],
+  commitment: string,
+): number {
+  return liveVtxos.reduce((s, v) => {
+    const ids = v.commitmentTxIds
+    const fromThisRound = !!ids && ids.length > 0 && ids.every((id) => id === commitment)
+    return s + (fromThisRound ? v.value : 0)
+  }, 0)
+}
+
+/**
  * Value-conservation evidence for settlement absorption: vault rows the
  * server claims were consumed by commitment C are proven legitimately
  * absorbed when the sats C took from us exactly equal the sats C created
@@ -190,20 +207,53 @@ export function resolveAbsorbedByConservation(
   const absorbed = new Set<string>()
   for (const [commitment, rows] of groups) {
     const consumedSat = rows.reduce((s, r) => s + r.valueSat, 0)
-    // A round's outputs for us = live vtxos whose commitmentTxIds are exactly
-    // this commitment (the SDK's own settlement correlation). Children spent
-    // onward or received C-descendants carry different/multiple ids and drop
-    // out, which can only break the equality — the safe direction.
-    const createdSat = liveVtxos.reduce((s, v) => {
-      const ids = v.commitmentTxIds
-      const fromThisRound = !!ids && ids.length > 0 && ids.every((id) => id === commitment)
-      return s + (fromThisRound ? v.value : 0)
-    }, 0)
-    if (consumedSat > 0 && consumedSat === createdSat) {
+    if (consumedSat > 0 && consumedSat === createdSat(liveVtxos, commitment)) {
       for (const r of rows) absorbed.add(r.outpoint)
     }
   }
   return absorbed
+}
+
+/**
+ * A refresh paid for early (src/early_refresh.ts) breaks the equality above by
+ * its fee: the round hands back less than it took, which is also what a server
+ * pocketing a sub-dust coin looks like. Loosening the sum would hide that, so
+ * the evidence here is our own record instead — the exact coins we signed into
+ * the intent, and what it had to return. A coin in that list was consumed by
+ * the refresh when its round C
+ *  - is the commitment our settle() ended with (the SDK checked the output in
+ *    its tree before signing), or
+ *  - created exactly the recorded output for us. This one covers a settle we
+ *    lost sight of (restart, stream cut after signing) and a pass that runs
+ *    before settle() returns; `landed` then tells which refresh made it, and
+ *    where, for the caller to settle the record.
+ * A coin outside the list gets nothing from this.
+ */
+export function resolveOwnRefresh(
+  disappeared: readonly AbsorptionCandidate[],
+  liveVtxos: readonly Pick<VirtualCoin, 'value' | 'commitmentTxIds'>[],
+  refreshes: readonly { id: number; inputs: readonly string[]; outputSat: number; arkTxid: string | null }[],
+): { absorbed: Set<string>; landed: Map<number, string> } {
+  const refreshOf = new Map<string, (typeof refreshes)[number][]>()
+  for (const r of refreshes) {
+    for (const input of r.inputs) refreshOf.set(input, [...(refreshOf.get(input) ?? []), r])
+  }
+  const absorbed = new Set<string>()
+  const landed = new Map<number, string>()
+  for (const c of disappeared) {
+    const commitment = c.settledBy
+    if (!commitment) continue
+    // more than one only when an earlier attempt failed
+    for (const r of refreshOf.get(c.outpoint) ?? []) {
+      if (r.arkTxid === null) {
+        if (createdSat(liveVtxos, commitment) !== r.outputSat) continue
+        landed.set(r.id, commitment)
+      } else if (r.arkTxid !== commitment) continue
+      absorbed.add(c.outpoint)
+      break
+    }
+  }
+  return { absorbed, landed }
 }
 
 /**

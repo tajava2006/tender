@@ -15,11 +15,14 @@ import type { Db } from './db'
 //   web_ln    invoice payment hash
 //   ark_send  ark txid on success, NULL on failure (no natural key)
 //   onboard   funding outpoint "txid:vout"
+//   refresh   paid_refreshes.id (stringified) — same mirror treatment. Only a
+//             refresh paid for early is an event here; the free ones move nothing.
+//             amount = the coin that came back, fee = what it cost
 //
 // Everything here is display bookkeeping — no money path depends on a
 // history row existing, so callers treat these as best-effort.
 
-export type HistoryKind = 'nwc_ln' | 'web_ln' | 'noffer' | 'ark_send' | 'onboard' | 'offboard'
+export type HistoryKind = 'nwc_ln' | 'web_ln' | 'noffer' | 'ark_send' | 'onboard' | 'offboard' | 'refresh'
 export type HistoryState = 'pending' | 'settled' | 'failed' | 'expired'
 
 export interface HistoryRow {
@@ -210,6 +213,21 @@ export function recordOffboard(
   })
 }
 
+/** A refresh paid for before it was due, right after the `paid_refreshes` INSERT. */
+export function recordPaidRefresh(
+  db: Db,
+  args: { paidRefreshId: number; outputSat: number; feeSat: number },
+): void {
+  insert(db, {
+    kind: 'refresh',
+    direction: 'in',
+    state: 'pending',
+    amountMsat: args.outputSat * 1000,
+    feesMsat: args.feeSat * 1000,
+    ref: String(args.paidRefreshId),
+  })
+}
+
 /** Boarding watcher: a fresh onchain deposit entered the boarding set. */
 export function recordOnboardPending(
   db: Db,
@@ -235,8 +253,8 @@ export function settleOnboard(db: Db, ref: string, spendTxid: string | null): vo
 }
 
 /**
- * Re-sync mirrored kinds from their source tables. `transactions` and
- * `offboards` keep their own lifecycles (handler settles, boot reconcilers,
+ * Re-sync mirrored kinds from their source tables. `transactions`,
+ * `offboards` and `paid_refreshes` keep their own lifecycles (handler settles, boot reconcilers,
  * SDK listener, background offboard promise) — instead of pairing a history
  * UPDATE with each of those sites, the mirror is refreshed wholesale here:
  * idempotent, drift-free, and cheap at this table's scale. Run before every
@@ -263,6 +281,18 @@ export function syncHistoryFromSources(db: Db): void {
      FROM offboards o
      WHERE history.kind = 'offboard' AND history.ref = CAST(o.id AS TEXT)
        AND (history.state <> o.state OR COALESCE(history.txid, '') <> COALESCE(o.ark_txid, ''))`,
+  ).run()
+  // a refresh that failed cost nothing
+  db.query(
+    `UPDATE history SET
+       state = p.state,
+       fees_msat = CASE p.state WHEN 'failed' THEN NULL ELSE p.fee_sat * 1000 END,
+       txid = p.ark_txid,
+       error = p.error,
+       settled_at = p.settled_at
+     FROM paid_refreshes p
+     WHERE history.kind = 'refresh' AND history.ref = CAST(p.id AS TEXT)
+       AND history.state <> p.state`,
   ).run()
 }
 

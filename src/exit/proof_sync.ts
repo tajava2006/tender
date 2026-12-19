@@ -7,7 +7,8 @@ import {
   type Outpoint,
   type VirtualCoin,
 } from '@arkade-os/sdk'
-import { classifyDisappearance, resolveAbsorbedByConservation } from './evidence'
+import { classifyDisappearance, resolveAbsorbedByConservation, resolveOwnRefresh } from './evidence'
+import { listPaidRefreshes, settlePaidRefresh } from '../paid_refreshes'
 import { danglingEntries } from './chain_order'
 import { getExitOp } from './ops'
 import {
@@ -369,7 +370,8 @@ export async function syncProofs(
   // Settlement absorption first (pass-level evidence): recoverable-class
   // round inputs are consumed WITHOUT a forfeit, so no signature exists for
   // classifyDisappearance to find — value conservation over the whole pass
-  // is the only proof there can be. Runs before the per-row machinery so
+  // is the only proof there can be — or, for a refresh paid for early (the
+  // sum is short by its fee), our record of it. Runs before the per-row machinery so
   // the expired shortcut can't mislabel an absorbed row whose old batch
   // expiry has since lapsed. One batched read; on failure the rows simply
   // fall through to per-row classification and its retry semantics.
@@ -380,14 +382,14 @@ export async function syncProofs(
         outpoints: needEvidence.map((r) => ({ txid: r.txid, vout: r.vout })),
       })
       const settledByOf = new Map(res.vtxos.map((v) => [outpointKey(v), v.settledBy]))
-      absorbed = resolveAbsorbedByConservation(
-        needEvidence.map((r) => ({
-          outpoint: outpointKey(r),
-          valueSat: r.valueSat,
-          settledBy: settledByOf.get(outpointKey(r)),
-        })),
-        vtxos,
-      )
+      const candidates = needEvidence.map((r) => ({
+        outpoint: outpointKey(r),
+        valueSat: r.valueSat,
+        settledBy: settledByOf.get(outpointKey(r)),
+      }))
+      const own = resolveOwnRefresh(candidates, vtxos, listPaidRefreshes(db))
+      for (const [id, commitment] of own.landed) settlePaidRefresh(db, id, commitment)
+      absorbed = new Set([...resolveAbsorbedByConservation(candidates, vtxos), ...own.absorbed])
     } catch {
       // indeterminate — same treatment classifyDisappearance failures get
     }

@@ -35,6 +35,7 @@ describe('database migrations', () => {
       'exit_vtxos',
       'history',
       'offboards',
+      'paid_refreshes',
       'processed_events',
       'schema_migrations',
       'transactions',
@@ -54,7 +55,7 @@ describe('database migrations', () => {
     // v4 = fresh-start server selection, the bridge_server single row;
     // v5 = unified wallet history + boarding watermark; v6 = VHTLC sends;
     // v7 = arkswapd in bridge_server; v8 = a send's fee on its swap row.)
-    expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
+    expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
   })
 
   test('re-opening the same db is idempotent (no double-apply)', () => {
@@ -62,7 +63,7 @@ describe('database migrations', () => {
     const count = db2
       .query<{ c: number }, []>('SELECT COUNT(*) AS c FROM schema_migrations')
       .get()
-    expect(count?.c).toBe(9)
+    expect(count?.c).toBe(10)
   })
 
   test('a DB from a newer epoch (or pre-reset) is refused, not migrated over', () => {

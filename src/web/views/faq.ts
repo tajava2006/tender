@@ -69,25 +69,25 @@ export function faqView(): RawHtml {
 
       <h2>How long until money I received is fully mine?</h2>
       <p>
-        Until your next refresh — and today that can take a while. Servers ration early
-        refreshes: the default server accepts one only once a coin is within
-        ${RENEW_WINDOW_LABEL} of its expiry (the same window Tender's automatic
-        refresh uses) and answers "not yet" before that. A coin you receive keeps the
+        Until your next refresh. Left alone, that happens once a coin is within
+        ${RENEW_WINDOW_LABEL} of its expiry, and it is free. A coin you receive keeps the
         expiry of the coin that paid you, so its unconfirmed stretch can last anywhere
         from hours to weeks.
       </p>
       <p>
-        Why the wait: a refresh is free to you and the server pays each round's onchain
-        fee, so a server that took every early refresh could be made to burn fees on
-        rounds forever. Gating them by expiry is the simple defense — a policy choice,
-        not a technical limit. Paradoxically, that makes the wait longest now, while Ark
-        is young. A round's onchain cost doesn't grow with the number of people
-        refreshing in it, so as more users bring in more fees, a server can afford to run
-        rounds far more often and let anyone who wants ride along in a round that is
-        happening anyway. It could also offer an early refresh for a small fee to someone
-        who just received a large sum with plenty of expiry left — and once that round is
-        running, everyone else who wants to can join it at no extra cost. Either way, the
-        stretch between receiving money and owning it outright shrinks as Ark grows.
+        You can end it sooner for a fee. Press Refresh on the
+        <a href="/send">Send tab</a>: if a free one isn't due yet, Tender shows what the
+        Ark server charges to do it right away — the same as a withdrawal to the chain —
+        and nothing is charged unless you accept. Because the fee is flat and covers
+        everything you hold, it makes sense for a large payment you just received, and
+        little sense for small change. (The default server offers this; another one may
+        simply answer "not yet".)
+      </p>
+      <p>
+        Why not free at any time: the server pays each round's onchain fee, and locks up
+        the refreshed amount until the old coins expire. One that took every early
+        refresh for nothing could be made to burn money on rounds forever. Near expiry
+        there is no such choice, so there a refresh is always free.
       </p>
 
       <h2>What is a refresh?</h2>
@@ -96,7 +96,7 @@ export function faqView(): RawHtml {
         of previous owners described above and re-issues a brand-new VTXO bound to you
         and you alone, committed onchain. At the same time it resets the expiry clock
         and the exit cost (see below). The server pays the round's onchain fee; it costs
-        you nothing. You rarely trigger it by hand: while Tender is running, the
+        you nothing, unless you ask for one before it is due. You rarely trigger it by hand: while Tender is running, the
         moment any VTXO comes within ${RENEW_WINDOW_LABEL} of expiry, <em>all</em> of
         them are refreshed together, then split into a few small everyday coins and one
         large one (the exit-cost question says why). The manual button and the details
@@ -162,7 +162,9 @@ export function faqView(): RawHtml {
         fee (the invoiced amount lands in full; the sender pays their own routing),
         and an onchain deposit has nothing deducted on conversion (you only pay the
         mining fee of your own deposit transaction). Moving <strong>within</strong>
-        Ark is free — offchain sends and refreshes cost nothing. Money going
+        Ark is free — offchain sends cost nothing, and neither do the refreshes your
+        coins need before they expire. Only a refresh you ask for ahead of time has a
+        price, the same as a withdrawal. Money going
         <strong>out</strong> is charged: onchain withdrawals pay a flat withdraw fee,
         Lightning sends pay a small fixed share of the amount (the operator pays
         the routing out of it). The live numbers are always shown before you

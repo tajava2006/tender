@@ -18,6 +18,8 @@ const cli = (...args: string[]) => {
   const r = spawnSync('docker', ['exec', 'arkswapd', 'arkswap-cli', ...args], { encoding: 'utf8' })
   return { code: r.status, out: r.stdout, err: r.stderr }
 }
+/** The harness arkd's admin CLI: production's fee and expiry gap are off there. */
+const arkd = (...args: string[]) => spawnSync('docker', ['exec', 'arkd', 'arkd', ...args], { encoding: 'utf8' })
 /** A spending command's output is two JSON documents (plan, then result) — take the last. */
 const last = (out: string): any => {
   const docs = out.trim().split(/\n(?=\{)/)
@@ -111,20 +113,25 @@ describe.skipIf(!ARKD)('arkswap-cli inside the harness arkswapd', () => {
     expect(tx.vout.find((o) => o.scriptPubKey.address === dest)?.value).toBe(0.0001)
   }, 120_000)
 
-  test('ark offboard: float → a bitcoin address in a round, arkd’s fee off the top', async () => {
-    const dest = await btc.call<string>('getnewaddress', [])
-    const plan = JSON.parse(cli('ark', 'offboard', dest, '20000', '--dry-run').out)
-    expect(plan).toMatchObject({ dryRun: true, amount: 20_000 })
-    expect(plan.roundTotal).toBe(plan.amount + plan.arkdFee + plan.change)
-    const r = cli('ark', 'offboard', dest, '20000', '--yes')
-    expect(r.code).toBe(0)
-    const done = last(r.out)
-    expect(done.txid).toMatch(/^[0-9a-f]{64}$/)
-    await mine(1)
-    await waitFor('the offboarded coins on chain', async () => {
-      const got = await btc.call<number>('getreceivedbyaddress', [dest, 0])
-      return got >= 0.0002 ? true : undefined
-    })
+  test('ark offboard: the address gets exactly the amount planned, arkd’s fee comes on top of it', async () => {
+    // Production's fee: without one, an amount short by the fee looks right.
+    arkd('fees', 'intent', '--onchain-output', '1000.0')
+    try {
+      const dest = await btc.call<string>('getnewaddress', [])
+      const arrived = async () => Math.round((await btc.call<number>('getreceivedbyaddress', [dest, 0])) * 1e8)
+      const plan = JSON.parse(cli('ark', 'offboard', dest, '20000', '--dry-run').out)
+      expect(plan).toMatchObject({ dryRun: true, amount: 20_000, arkdFee: 1000 })
+      expect(plan.roundTotal).toBe(plan.amount + plan.arkdFee + plan.change)
+      const r = cli('ark', 'offboard', dest, '20000', '--yes')
+      expect(r.code).toBe(0)
+      const done = last(r.out)
+      expect(done.txid).toMatch(/^[0-9a-f]{64}$/)
+      await mine(1)
+      expect(await waitFor('the offboarded coins on chain', async () => (await arrived()) || undefined, 60_000)).toBe(20_000)
+      await waitFor('the change as planned', () => (JSON.parse(cli('balance').out).ark.spendable.sats === plan.change ? true : undefined), 60_000)
+    } finally {
+      arkd('fees', 'intent', '--onchain-output', '0.0')
+    }
   }, 300_000)
 
   test('ark refresh --all: every coin into a fresh batch', async () => {
@@ -146,5 +153,69 @@ describe.skipIf(!ARKD)('arkswap-cli inside the harness arkswapd', () => {
     })
     expect(new Set(coins.map((c) => c.sats)).size).toBeLessThanOrEqual(2) // even, the remainder on one
     expect(cli('ark', 'refresh', '--all', '--split', '1').code).toBe(2)
+  }, 300_000)
+
+  test('ark refresh before anything is due: the price, then one fee for the whole float, its shape kept', async () => {
+    const floatCoins = () =>
+      (JSON.parse(cli('ark', 'vtxos').out) as { state: string; sats: number }[])
+        .filter((c) => c.state === 'spendable')
+        .map((c) => c.sats)
+        .sort((a, b) => b - a)
+    // Production's two settings, which the harness runs without. Batches live
+    // 2 h here: everything from the last round is an hour away from being due.
+    arkd('settings', 'update', '--settlement-min-expiry-gap', '3600')
+    arkd('fees', 'intent', '--onchain-output', '1000.0')
+    try {
+      const before = floatCoins()
+      expect(before.length).toBeGreaterThan(1)
+
+      const asked = cli('ark', 'refresh', '--all') // no terminal to answer on
+      expect(asked.code).toBe(1)
+      expect(JSON.parse(asked.out).offer).toMatchObject({ feeSat: 1000, coins: before.length })
+      expect(asked.err).toContain('nothing was done')
+      expect(floatCoins()).toEqual(before)
+
+      const paid = cli('ark', 'refresh', '--all', '--yes')
+      expect(paid.code).toBe(0)
+      expect(last(paid.out)).toMatchObject({ feeSat: 1000, coins: before.length })
+      expect(last(paid.out).round).toMatch(/^[0-9a-f]{64}$/)
+      const want = [before[0]! - 1000, ...before.slice(1)].sort((a, b) => b - a)
+      await waitFor('the float back, 1,000 sats lighter', () => (JSON.stringify(floatCoins()) === JSON.stringify(want) ? true : undefined))
+      await mine(1)
+    } finally {
+      arkd('settings', 'update', '--settlement-min-expiry-gap', '0')
+      arkd('fees', 'intent', '--onchain-output', '0.0')
+    }
+  }, 300_000)
+
+  test('a due float under a pile of sub-dust renews for free, the real coins first, the rest on the next round', async () => {
+    // A round takes 50 coins. Sub-dust gets no round from arkd by itself, so 50
+    // of them picked ahead of the float's coins would read as "not due yet".
+    const { address } = JSON.parse(cli('ark', 'address').out)
+    const loop = `for i in $(seq 52); do ark send --to ${address} --amount 100 --password secret >/dev/null || exit 1; done`
+    expect(spawnSync('docker', ['exec', 'arkd', 'sh', '-c', loop], { encoding: 'utf8' }).status).toBe(0)
+    const coins = () => JSON.parse(cli('ark', 'vtxos').out) as { state: string; sats: number; expiresAt: string }[]
+    const real = () => coins().filter((c) => c.sats >= 330)
+    const before = await waitFor('52 sub-dust coins', () => {
+      const c = coins()
+      return c.filter((v) => v.sats === 100).length === 52 ? c : undefined
+    })
+    const realBefore = before.filter((c) => c.sats >= 330)
+    arkd('settings', 'update', '--settlement-min-expiry-gap', '100000') // longer than any coin lives here: all due
+    arkd('fees', 'intent', '--onchain-output', '1000.0')
+    try {
+      const r = cli('ark', 'refresh', '--all')
+      expect(r.out).not.toContain('"offer"')
+      expect(r.code).toBe(0)
+      expect(last(r.out)).toMatchObject({ coins: 50, left: 52 + realBefore.length - 50 })
+      await waitFor('every real coin in the new batch', () => {
+        const now = real()
+        return now.length === realBefore.length && now.every((c) => c.expiresAt > realBefore[realBefore.length - 1]!.expiresAt) ? true : undefined
+      })
+      expect(coins().filter((c) => c.sats === 100).length).toBe(52 - (50 - realBefore.length))
+    } finally {
+      arkd('settings', 'update', '--settlement-min-expiry-gap', '0')
+      arkd('fees', 'intent', '--onchain-output', '0.0')
+    }
   }, 300_000)
 })
