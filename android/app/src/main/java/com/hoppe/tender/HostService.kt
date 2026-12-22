@@ -59,9 +59,9 @@ class HostService : Service() {
         pipeHandler = Handler(t.looper)
         // New every start: the UI sets it as a cookie before it loads anything,
         // and any other app on the device that finds the port gets 403.
-        val tok = ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        val tok = randomToken()
         val downloads = File(cacheDir, "downloads").apply { deleteRecursively() }
-        val server = LoopbackServer(tok, downloads) { HostLog.append(this, it) }
+        val server = LoopbackServer(tok, randomToken(), downloads) { HostLog.append(this, it) }
         server.onAccount = ::recordAccount
         server.start()
         token = tok
@@ -129,6 +129,9 @@ class HostService : Service() {
         super.onDestroy()
     }
 
+    private fun randomToken(): String =
+        ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
     private fun createWebView() {
         val loader = WebViewAssetLoader.Builder().addPathHandler("/assets/", AssetsHandler(this)).build()
         val wv = WebView(applicationContext)
@@ -163,6 +166,9 @@ class HostService : Service() {
         }
         wv.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+                // The relay app is off: Chromium says so on every retry, with the
+                // secret path in the line. The core logs it, and stops repeating it.
+                if (loopback?.let { it.relayPath in m.message() } == true) return true
                 HostLog.append(this@HostService, "page ${m.messageLevel()} ${m.message()} @${m.sourceId()}:${m.lineNumber()}")
                 return true
             }
@@ -198,6 +204,7 @@ class HostService : Service() {
         val init = JSONObject()
             .put("t", "init")
             .put("httpPort", server.port)
+            .put("localRelay", "ws://127.0.0.1:${server.port}${server.relayPath}")
             .put("overrides", readOverrides())
             .put("account", readAccount() ?: JSONObject.NULL)
         WebViewCompat.postWebMessage(wv, WebMessageCompat(init.toString(), arrayOf(theirs)), Uri.parse("https://${WebViewAssetLoader.DEFAULT_DOMAIN}"))

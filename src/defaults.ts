@@ -44,6 +44,11 @@ export const NWC_RELAYS_FALLBACK: readonly string[] = [
   'wss://relay.primal.net',
 ]
 
+// Where a relay app on the same device listens: the port Citrine opens and
+// nostr clients look at. The address and not `localhost`, which the Android
+// app may not reach in cleartext (network_security_config.xml).
+export const LOCAL_RELAY_URL = 'ws://127.0.0.1:4869/'
+
 // Outbox-style relay discovery (NIP-65). Two-tier, both fetched via the
 // bootstrap relays below:
 //   - the account key's own kind-10002 (primary) — a standalone user

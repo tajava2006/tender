@@ -10,6 +10,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -32,8 +33,12 @@ import kotlin.concurrent.thread
 // a download, and a WebView can't save one: it hands the app a URL to fetch
 // again, which a POST can't be. So the server keeps the body itself, answers
 // the WebView 204 (the page stays put), and gives the file to onDownload.
+//
+// One path is not the UI's: relayPath, where the worker reaches a relay app
+// on this device (tunnelRelay).
 class LoopbackServer(
     private val token: String,
+    relayToken: String,
     private val downloadDir: File,
     private val log: (String) -> Unit,
 ) {
@@ -61,6 +66,8 @@ class LoopbackServer(
 
     private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     val port: Int = server.localPort
+    /** The worker's way to the relay app: it can't send the cookie, so the path is the secret. */
+    val relayPath = "/local-relay/$relayToken"
     private val nextId = AtomicInteger(1)
     private val responses = ConcurrentHashMap<Int, LinkedBlockingQueue<Frame>>()
     private val pipeLock = java.lang.Object()
@@ -191,6 +198,10 @@ class LoopbackServer(
                 } catch (_: SocketTimeoutException) {
                     break
                 }
+                if (MessageDigest.isEqual(req.target.toByteArray(), relayPath.toByteArray())) {
+                    tunnelRelay(req, sock, input)
+                    break
+                }
                 if (!authorized(req)) {
                     writeSimple(out, 403, "forbidden\n")
                     continue
@@ -215,6 +226,39 @@ class LoopbackServer(
                 sock.close()
             } catch (_: IOException) {
             }
+        }
+    }
+
+    /**
+     * A WebSocket to the relay app on this device (Citrine), passed through
+     * byte for byte. Citrine turns away a socket with a web page's Origin and
+     * takes an app's, which has none. The worker is this app's own code but
+     * lives in a WebView, which always adds the page's Origin, so the
+     * handshake goes out from here without it. Behind a secret path, or any
+     * web page on the device could reach the relay through us.
+     */
+    private fun tunnelRelay(req: HttpRequest, sock: Socket, input: InputStream) {
+        Socket().use { relay ->
+            // Nothing listening throws, and closing without an answer fails the worker's socket at once.
+            relay.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), RELAY_PORT), 2_000)
+            relay.tcpNoDelay = true
+            sock.soTimeout = 0
+            val head = StringBuilder("GET / HTTP/1.1\r\nHost: 127.0.0.1:$RELAY_PORT\r\n")
+            for ((k, v) in req.headers) {
+                if (k.lowercase() !in setOf("host", "origin", "cookie")) head.append("$k: $v\r\n")
+            }
+            val up = relay.getOutputStream()
+            up.write(head.append("\r\n").toString().toByteArray(Charsets.ISO_8859_1))
+            thread(name = "relay-tunnel", isDaemon = true) {
+                try {
+                    input.copyTo(up)
+                } catch (_: IOException) {
+                } finally {
+                    relay.close()
+                }
+            }
+            // Ends when either side closes; serve() then closes the worker's socket.
+            relay.getInputStream().copyTo(sock.getOutputStream())
         }
     }
 
@@ -435,6 +479,7 @@ class LoopbackServer(
 
     companion object {
         const val COOKIE = "bridge_token"
+        private const val RELAY_PORT = 4869 // LOCAL_RELAY_URL in src/defaults.ts
         private val CRLF = "\r\n".toByteArray(Charsets.ISO_8859_1)
         private val HOP_BY_HOP = setOf("connection", "keep-alive", "transfer-encoding", "content-length", "upgrade")
     }

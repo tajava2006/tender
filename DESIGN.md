@@ -399,6 +399,14 @@ edit the source to deviate. They are:
   the outbox watcher couldn't resolve anything within
   `OUTBOX_INITIAL_TIMEOUT_MS` at boot. Keeps the bridge usable
   even with every bootstrap relay down.
+- `LOCAL_RELAY_URL` — where a relay app on the same device listens
+  (Citrine). If one answers, `/connections/new` asks whether to use it.
+  Yes puts it in the URI **alone**: a client sends to one of the listed
+  relays, some to the first and some to the last, so any other would take
+  the request off the device again. The price is on the form: such a
+  connection works only from this device and only while the relay app
+  runs. Everything else (outbox discovery, the noffer, DMs) stays on
+  public relays, because the other end is someone else.
 
 The identity (`nsec`) and the Ark server are *not* constants — both are
 captured at the first `/setup` and persisted (the `nsec` in `accounts`,

@@ -9,13 +9,20 @@ const RENEWAL_LABELS: Record<BudgetRenewal, string> = {
   monthly: 'monthly — resets on the 1st',
 }
 
+/** Where a new connection's requests travel: the relay on this device, or the outbox set. */
+export type RelayChoice = 'local' | 'usual'
+
 export function newConnectionForm(args?: {
   error?: string
   label?: string
   budgetSats?: string
   budgetRenewal?: string
+  /** A relay on this device answered (src/nostr/local_relay.ts): ask whether to use it. */
+  localRelay?: boolean
+  relay?: RelayChoice
 }): RawHtml {
   const renewal = args?.budgetRenewal ?? 'never'
+  const relay = args?.relay ?? 'local'
   return layout({
     title: 'New connection',
     current: 'connections',
@@ -38,6 +45,28 @@ export function newConnectionForm(args?: {
             )}
           </select>
         </label>
+        ${
+          args?.localRelay
+            ? html`<style>
+                .relay-choice { border: 1px solid #ccc; border-radius: 4px; padding: 0.5em 0.8em }
+                .relay-choice label { display: block }
+                .relay-choice p { margin: 0.1em 0 0.7em 1.6em }
+              </style>
+              <fieldset class="relay-choice">
+                <legend>Use the local relay on this device?</legend>
+                <label>
+                  <input type="radio" name="relay" value="local"${relay === 'local' ? raw(' checked') : ''} />
+                  Yes
+                </label>
+                <p class="muted">Requests stay on this device, so payments answer sooner. Only for an app on this same device, and it stops working while the relay app is off.</p>
+                <label>
+                  <input type="radio" name="relay" value="usual"${relay === 'usual' ? raw(' checked') : ''} />
+                  No
+                </label>
+                <p class="muted">The usual relays, over the internet. Works from any device.</p>
+              </fieldset>`
+            : null
+        }
         <button type="submit">Create</button>
       </form>
     `,
@@ -47,7 +76,8 @@ export function newConnectionForm(args?: {
 export function newConnectionResultView(args: {
   connectionId: number
   uri: string
-  qrSvg: string
+  /** Absent for a connection on the local relay: only another device would scan it. */
+  qrSvg?: string
 }): RawHtml {
   return layout({
     title: 'Connection created',
@@ -66,8 +96,12 @@ export function newConnectionResultView(args: {
         <span class="spinner"></span> Waiting for the client's first request…
       </p>
 
-      <h2>QR</h2>
-      <div class="qr-box">${raw(args.qrSvg)}</div>
+      ${
+        args.qrSvg
+          ? html`<h2>QR</h2>
+              <div class="qr-box">${raw(args.qrSvg)}</div>`
+          : html`<p class="muted">This connection uses the local relay, so paste it into an app on this same device. It stops working while the relay app is off.</p>`
+      }
 
       <script>
         (function () {
