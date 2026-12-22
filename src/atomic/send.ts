@@ -190,7 +190,6 @@ export async function atomicSend(
   invoice: string,
   invoiceSats: number,
 ): Promise<AtomicSendResult> {
-  const ark = new RestArkProvider(deps.arkServerUrl)
   const indexer = new RestIndexerProvider(deps.arkServerUrl)
   const repo = new SqliteAtomicSwapRepository(deps.db)
 
@@ -217,8 +216,12 @@ export async function atomicSend(
   // out of that, so two zaps fired at once each saw the same coin as free.
   // (SDK 0.5 port: 0.4 read getVtxos here; 0.5's getVtxos is the raw
   // reporting read and must not feed send({ selectedVtxos }).)
+  //
+  // The info comes from the wallet's own provider, which keeps it (src/wallet.ts):
+  // that is what makes arkd refuse the funding if what we built the script from
+  // has gone stale.
   const [info, init, ownVtxos] = await Promise.all([
-    ark.getInfo(),
+    deps.wallet.arkProvider.getInfo(),
     postJson<InitResponse>(`${deps.arkswapdUrl}/v1/swap/send/init`, {
       invoice,
       userPubkey: hex.encode(userXOnly),

@@ -121,7 +121,7 @@ import {
   markOffboardSettled,
 } from '../offboards'
 import { sendSelected, splitHotPocket } from '../wallet_spend'
-import { startRefresh, type IntentTap, type RefreshOutcome, type SettleOutcome } from '../refresh'
+import { settleRebuilt, startRefresh, type IntentTap, type RefreshOutcome, type SettleOutcome } from '../refresh'
 import { isNotYetDue, offersEarlyRefresh, quoteEarlyRefresh, type EarlyRefreshQuote } from 'arkswap-core'
 import { OfferBook, payForRefresh } from '../early_refresh'
 import { createPaidRefresh, failPaidRefresh, settlePaidRefresh } from '../paid_refreshes'
@@ -1729,7 +1729,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
 
           const free = (): Promise<RefreshOutcome> =>
             start(async (hooks) => {
-              const txid = await ready.wallet.settle(undefined, undefined, hooks)
+              const txid = await settleRebuilt(() => ready.wallet.settle(undefined, undefined, hooks))
               await split()
               return txid
             })

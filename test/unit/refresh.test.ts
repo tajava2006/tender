@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { DigestMismatchError } from '@arkade-os/sdk'
 import { isNotYetDue } from 'arkswap-core'
-import { startRefresh, tapIntentRegistration } from '../../src/refresh'
+import { settleRebuilt, startRefresh, tapIntentRegistration } from '../../src/refresh'
 
 type Phase = 'preparing' | 'registration_attempt'
 
@@ -50,6 +51,36 @@ describe('tapIntentRegistration', () => {
     const p = provider.registerIntent({})
     calls[0]!.resolve('intent-1')
     expect(await p).toBe('intent-1')
+  })
+})
+
+describe('settleRebuilt', () => {
+  /** A settle that answers `results` in turn. */
+  const settleOf = (...results: (string | Error)[]) => {
+    const s = { calls: 0 }
+    const settle = async () => {
+      const r = results[s.calls++]!
+      if (r instanceof Error) throw r
+      return r
+    }
+    return { s, settle }
+  }
+
+  test("refused over settings that moved → built again, and that answer is the answer", async () => {
+    const ok = settleOf(new DigestMismatchError('moved'), 'txid')
+    expect(await settleRebuilt(ok.settle)).toBe('txid')
+    const deferred = settleOf(new DigestMismatchError('moved'), new Error('intent deferred'))
+    await expect(settleRebuilt(deferred.settle)).rejects.toThrow('intent deferred')
+    expect(deferred.s.calls).toBe(2)
+  })
+
+  test('once only, and nothing else is tried twice', async () => {
+    const twice = settleOf(new DigestMismatchError('moved'), new DigestMismatchError('moved again'), 'txid')
+    await expect(settleRebuilt(twice.settle)).rejects.toThrow('moved again')
+    expect(twice.s.calls).toBe(2)
+    const other = settleOf(new Error('intent deferred'), 'txid')
+    await expect(settleRebuilt(other.settle)).rejects.toThrow('intent deferred')
+    expect(other.s.calls).toBe(1)
   })
 })
 

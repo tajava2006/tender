@@ -1,4 +1,5 @@
 import {
+  CachingOperatorProvider,
   CSVMultisigTapscript,
   EsploraProvider,
   InMemoryContractRepository,
@@ -91,10 +92,18 @@ export async function initArkWallet(
     if (hooks.observe) observeCalls(target, (ok, err) => hooks.observe!(key, ok, err))
   }
   // SDK 0.5 takes providers, not URLs (arkServerUrl / esploraUrl are gone).
-  const operatorProvider = new RestOperatorProvider(cfg.arkServerUrl)
-  observe('ark', operatorProvider)
+  const restOperator = new RestOperatorProvider(cfg.arkServerUrl)
+  observe('ark', restOperator)
+  const intentTap = tapIntentRegistration(restOperator)
+  // The server's info is kept for a minute: a payment reads it up to twice (the
+  // send itself, then the SDK when the funding leaves change) and each read is
+  // a round trip through the operator's tunnel. The SDK's renewal poll asks
+  // about once a minute, so it is usually there already. Staleness is caught
+  // before money moves: every spend carries the digest of the info this same
+  // provider last read, and arkd refuses a digest that is no longer its own.
+  // Info read anywhere else has no such check — a send must use this provider.
+  const operatorProvider = new CachingOperatorProvider(restOperator)
   if (cfg.network !== 'regtest') assertCheckpointExitDelay(await operatorProvider.getInfo())
-  const intentTap = tapIntentRegistration(operatorProvider)
 
   const onchainProvider = new EsploraProvider(cfg.esploraUrls[0]!)
   observe('chain', onchainProvider)

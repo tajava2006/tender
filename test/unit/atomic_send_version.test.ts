@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { hex } from '@scure/base'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { CSVMultisigTapscript } from '@arkade-os/sdk'
+import { CachingOperatorProvider, CSVMultisigTapscript, RestOperatorProvider } from '@arkade-os/sdk'
 import { SqliteAtomicSwapRepository } from '../../src/atomic'
 import { atomicSend } from '../../src/atomic/send'
 import { openTempDb, type TempDb } from '../helpers/db'
@@ -68,6 +68,7 @@ describe('atomicSend: the script version', () => {
       const bodies = stub({ ...offer, ...(scriptVersion ? { scriptVersion } : {}) })
       let funded = false
       const wallet = {
+        arkProvider: new CachingOperatorProvider(new RestOperatorProvider(ARKD)),
         identity: { xOnlyPublicKey: async () => key(9) },
         // read beside init — a read, not a commitment; the refusal still comes before send
         getSpendableVtxos: async () => [],
