@@ -9,7 +9,7 @@ import { handleLookupInvoice } from '../../src/handlers/lookup_invoice'
 import { handleMakeInvoice } from '../../src/handlers/make_invoice'
 import { handlePayInvoice } from '../../src/handlers/pay_invoice'
 import { nwcSendsInFlight, reconcileAtomicSendRows } from '../../src/ln_ledger'
-import { createConnection, type Connection } from '../../src/nostr/connections'
+import { createConnection, findConnectionById, updateConnection, type Connection } from '../../src/nostr/connections'
 import { openTempDb, type TempDb } from '../helpers/db'
 import {
   INVOICE_2000_SAT,
@@ -237,6 +237,24 @@ describe('handlers', () => {
       await expect(handlePayInvoice(payDeps(conn, 'evt-life'), { invoice: INVOICE_2000_SAT })).rejects.toMatchObject({
         code: 'QUOTA_EXCEEDED',
       })
+    })
+
+    test('a cap lowered under what was spent today: refused until the reset, then paid', async () => {
+      const { id } = createConnection(temp.db, { label: null, relays: ['wss://r'], budgetMsat: 10_000_000, budgetRenewal: 'daily' }).connection
+      temp.db
+        .query(
+          `INSERT INTO transactions (connection_id, type, request_event_id, invoice, payment_hash, amount_msat, state, created_at)
+           VALUES (?, 'outgoing', 'evt-today', 'lnbc1', 'hash-today', ?, 'settled', ?)`,
+        )
+        .run(id, 5_000_000, Math.floor(Date.now() / 1000))
+      expect(updateConnection(temp.db, id, { label: null, budgetMsat: 2_500_000, budgetRenewal: 'daily' })).toBe(true)
+      const { preimage, invoice } = knownPreimageInvoice()
+      const pay = (eventId: string) =>
+        handlePayInvoice(payDeps(findConnectionById(temp.db, id)!, eventId, makeLightningStub({ preimage })), { invoice })
+      await expect(pay('evt-lowered')).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' })
+      // The next day: the same spend now lies in the window before.
+      temp.db.query(`UPDATE transactions SET created_at = created_at - 2 * 86400 WHERE request_event_id = 'evt-today'`).run()
+      expect(await pay('evt-next-day')).toMatchObject({ preimage })
     })
 
     test('pending payments reserve budget', async () => {

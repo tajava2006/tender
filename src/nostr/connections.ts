@@ -142,6 +142,26 @@ export function createConnection(
   }
 }
 
+/**
+ * Rename an active connection or change its budget. Takes effect on the next
+ * request, which reads the row again. What was already spent keeps counting:
+ * under a smaller budget, payments are refused until the window rolls over.
+ * False when there is no such active connection.
+ */
+export function updateConnection(
+  db: Db,
+  id: number,
+  args: { label: string | null; budgetMsat: number | null; budgetRenewal: BudgetRenewal },
+): boolean {
+  return (
+    db
+      .query(
+        'UPDATE connections SET label = ?, budget_msat = ?, budget_renewal = ? WHERE id = ? AND revoked_at IS NULL',
+      )
+      .run(args.label, args.budgetMsat, args.budgetRenewal, id).changes > 0
+  )
+}
+
 export function findConnectionById(db: Db, id: number): Connection | null {
   const row = db
     .query<ConnectionRow, [number]>('SELECT * FROM connections WHERE id = ?')

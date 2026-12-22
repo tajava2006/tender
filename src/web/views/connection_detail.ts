@@ -1,6 +1,7 @@
 import { nextRenewalSec } from '../../lib/budget'
-import { html, type RawHtml } from '../../lib/html'
+import { html, raw, type RawHtml } from '../../lib/html'
 import { layout } from './layout'
+import { connectionFields, type ConnectionFields } from './new_connection'
 import { copyable, localTime } from './ui'
 import type { Connection } from '../../nostr/connections'
 import type { TransactionRow } from '../../lib/transaction'
@@ -24,12 +25,38 @@ function formatBudget(c: Connection, spentNowMsat: number): string {
   return c.budgetRenewal === 'never' ? base : `${base} · ${c.budgetRenewal}`
 }
 
+function editForm(conn: Connection, refused?: ConnectionFields & { error: string }): RawHtml {
+  const fields: ConnectionFields = refused ?? {
+    label: conn.label ?? undefined,
+    budgetSats: conn.budgetMsat === null ? undefined : String(Math.floor(conn.budgetMsat / 1000)),
+    // Without a budget the stored renewal means nothing: offer the form's default.
+    budgetRenewal: conn.budgetMsat === null ? undefined : conn.budgetRenewal,
+  }
+  return html`
+    <details${refused ? raw(' open') : ''}>
+      <summary>Edit label and budget</summary>
+      ${refused ? html`<p class="bad">${refused.error}</p>` : null}
+      <form action="/connections/${conn.id}/edit" method="post" style="margin-top:0.8em">
+        ${connectionFields(fields)}
+        <p class="muted" style="margin:0">
+          Applies from the next payment. What was already spent counts: if it is over the new
+          budget, payments are refused until the next reset. "Never" has no reset and counts
+          everything since the connection was created (${Math.floor(conn.spentMsat / 1000).toLocaleString()} sats).
+        </p>
+        <button type="submit">Save</button>
+      </form>
+    </details>
+  `
+}
+
 export function connectionDetailView(args: {
   conn: Connection
   /** Current-window spend (lib/budget cycleSpentMsat). */
   spentNowMsat: number
   transactions: TransactionRow[]
   relays: RelayStatus[]
+  /** An edit that was refused: why, and what was typed. */
+  refused?: ConnectionFields & { error: string }
 }): RawHtml {
   const { conn, transactions, relays } = args
   const isRevoked = conn.revokedAt !== null
@@ -55,6 +82,8 @@ export function connectionDetailView(args: {
         <tr><th>Service pubkey</th><td><code>${conn.servicePubkeyHex}</code></td></tr>
         <tr><th>Client pubkey</th><td><code>${conn.clientPubkeyHex}</code></td></tr>
       </table>
+
+      ${isRevoked ? null : editForm(conn, args.refused)}
 
       <h2>Relays</h2>
       <p class="muted">

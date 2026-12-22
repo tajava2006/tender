@@ -12,16 +12,42 @@ const RENEWAL_LABELS: Record<BudgetRenewal, string> = {
 /** Where a new connection's requests travel: the relay on this device, or the outbox set. */
 export type RelayChoice = 'local' | 'usual'
 
-export function newConnectionForm(args?: {
-  error?: string
+/** What the operator typed, as typed: a refused form shows it again. */
+export interface ConnectionFields {
   label?: string
   budgetSats?: string
   budgetRenewal?: string
+}
+
+/** The fields the new-connection and the edit form share. */
+export function connectionFields(args: ConnectionFields): RawHtml {
+  const renewal = args.budgetRenewal ?? 'daily'
+  return html`
+    <label>
+      Label (optional)
+      <input type="text" name="label" maxlength="80" placeholder="e.g. amethyst on phone" value="${args.label ?? ''}" />
+    </label>
+    <label>
+      Budget in sats (optional, leave empty for unlimited)
+      <input type="number" name="budget_sats" min="0" placeholder="" value="${args.budgetSats ?? ''}" />
+    </label>
+    <label>
+      Budget renewal (ignored when no budget is set)
+      <select name="budget_renewal">
+        ${BUDGET_RENEWALS.map(
+          (r) => html`<option value="${r}" ${r === renewal ? raw('selected') : ''}>${RENEWAL_LABELS[r]}</option>`,
+        )}
+      </select>
+    </label>
+  `
+}
+
+export function newConnectionForm(args?: ConnectionFields & {
+  error?: string
   /** A relay on this device answered (src/nostr/local_relay.ts): ask whether to use it. */
   localRelay?: boolean
   relay?: RelayChoice
 }): RawHtml {
-  const renewal = args?.budgetRenewal ?? 'never'
   const relay = args?.relay ?? 'local'
   return layout({
     title: 'New connection',
@@ -29,22 +55,7 @@ export function newConnectionForm(args?: {
     body: html`
       ${args?.error ? html`<p style="color:#c00">${args.error}</p>` : null}
       <form action="/connections/new" method="post">
-        <label>
-          Label (optional)
-          <input type="text" name="label" maxlength="80" placeholder="e.g. amethyst on phone" value="${args?.label ?? ''}" />
-        </label>
-        <label>
-          Budget in sats (optional, leave empty for unlimited)
-          <input type="number" name="budget_sats" min="0" placeholder="" value="${args?.budgetSats ?? ''}" />
-        </label>
-        <label>
-          Budget renewal (ignored when no budget is set)
-          <select name="budget_renewal">
-            ${BUDGET_RENEWALS.map(
-              (r) => html`<option value="${r}" ${r === renewal ? raw('selected') : ''}>${RENEWAL_LABELS[r]}</option>`,
-            )}
-          </select>
-        </label>
+        ${connectionFields(args ?? {})}
         ${
           args?.localRelay
             ? html`<style>
