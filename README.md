@@ -220,7 +220,8 @@ worth knowing first:
 
 Each connection gets its own service keypair (NIP-47 SHOULD), its
 own subscription, its own budget, and its own relay set baked into
-the URI at creation time. Revoking a connection from `/connections`
+the URI at creation time. The label and the budget can be changed later
+on the connection's page; the relays and the keys can't. Revoking a connection from `/connections`
 stops listening on that pubkey — the URI is dead. Other connections
 are unaffected.
 

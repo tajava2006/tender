@@ -41,6 +41,8 @@ import {
   findConnectionById,
   listAllConnections,
   revokeConnection,
+  updateConnection,
+  type Connection,
 } from '../nostr/connections'
 import type { NostrService } from '../nostr/service'
 import type { OfferService } from '../clink/offers'
@@ -78,7 +80,12 @@ import type { TransactionRow } from '../lib/transaction'
 import { dashboardView } from './views/dashboard'
 import type { InfraHealth } from '../infra_health'
 import { connectionsListView } from './views/connections'
-import { newConnectionForm, newConnectionResultView, type RelayChoice } from './views/new_connection'
+import {
+  newConnectionForm,
+  newConnectionResultView,
+  type ConnectionFields,
+  type RelayChoice,
+} from './views/new_connection'
 import { connectionDetailView } from './views/connection_detail'
 import { setupGeneratedView, setupView, type ServerChoice } from './views/setup'
 import { degradedView } from './views/degraded'
@@ -417,6 +424,23 @@ export function createWebApp(deps: WebServerDeps): WebApp {
     }
     return { ok: true, ready: state.current }
   }
+
+  const connectionDetail = (
+    conn: Connection,
+    ready: Extract<AppState, { mode: 'ready' }>,
+    refused?: ConnectionFields & { error: string },
+  ) =>
+    connectionDetailView({
+      conn,
+      spentNowMsat: cycleSpentMsat(db, conn, new Date()),
+      transactions: db
+        .query<TransactionRow, [number]>(
+          `SELECT * FROM transactions WHERE connection_id = ? ORDER BY created_at DESC LIMIT 200`,
+        )
+        .all(conn.id),
+      relays: ready.nostr.getRelayStatus(conn.relays),
+      refused,
+    })
 
   const routes = defineRoutes(
     {
@@ -1038,22 +1062,14 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           const r = requireReady()
           if (!r.ok) return r.response
           const form = await req.formData()
-          const rawLabel = form.get('label')
-          const rawBudget = form.get('budget_sats')
-          const label =
-            typeof rawLabel === 'string' && rawLabel.trim() !== '' ? rawLabel.trim() : null
-          const budgetSatsStr =
-            typeof rawBudget === 'string' && rawBudget.trim() !== '' ? rawBudget.trim() : null
+          const { typed, ...input } = readConnectionForm(form)
 
           const relay: RelayChoice = form.get('relay') === 'local' ? 'local' : 'usual'
           const refuse = async (error: string): Promise<Response> => {
-            const renewal = form.get('budget_renewal')
             return htmlResponse(
               newConnectionForm({
+                ...typed,
                 error,
-                label: label ?? undefined,
-                budgetSats: budgetSatsStr ?? undefined,
-                budgetRenewal: typeof renewal === 'string' ? renewal : undefined,
                 localRelay: await localRelay(),
                 relay,
               }),
@@ -1061,26 +1077,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
             )
           }
 
-          let budgetMsat: number | null = null
-          if (budgetSatsStr !== null) {
-            const n = Number.parseInt(budgetSatsStr, 10)
-            if (!Number.isFinite(n) || n < 0 || String(n) !== budgetSatsStr) {
-              return refuse('budget must be a non-negative integer (sats)')
-            }
-            budgetMsat = n * 1000
-          }
-
-          // Renewal is meaningless without a cap — unlimited connections are
-          // stored as 'never' regardless of what the form said. Missing/empty
-          // field also defaults to 'never' (lenient for hand-rolled POSTs);
-          // only an explicit unknown value is rejected.
-          const rawRenewal = form.get('budget_renewal')
-          let budgetRenewal: BudgetRenewal = 'never'
-          if (budgetMsat !== null && typeof rawRenewal === 'string' && rawRenewal !== '') {
-            const parsed = parseBudgetRenewal(rawRenewal)
-            if (parsed === null) return refuse('budget renewal must be one of: never, daily, weekly, monthly')
-            budgetRenewal = parsed
-          }
+          if (input.error !== undefined) return refuse(input.error)
 
           // The relays are baked in for the connection's life: one made on a
           // relay that is already gone would never carry a request.
@@ -1089,15 +1086,15 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           }
 
           const { connection, uri } = createConnection(db, {
-            label,
+            label: input.label,
             // Snapshot the outbox at this moment — the URI baking it
             // in is what NWC clients will use forever, even if the
             // outbox list changes later. The local relay goes in alone:
             // clients pick one of the relays (often the first, some the last),
             // and any other would take the request off the device again.
             relays: relay === 'local' ? [LOCAL_RELAY_URL] : outbox.getOutboxRelays(),
-            budgetMsat,
-            budgetRenewal,
+            budgetMsat: input.budgetMsat,
+            budgetRenewal: input.budgetRenewal,
           })
           // Publish the info event and start listening for requests
           // immediately — without this, the client wouldn't see kind 13194
@@ -1124,19 +1121,24 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           if (!Number.isFinite(id)) return new Response('Invalid id', { status: 400 })
           const conn = findConnectionById(db, id)
           if (!conn) return new Response('Not found', { status: 404 })
-          const transactions = db
-            .query<TransactionRow, [number]>(
-              `SELECT * FROM transactions WHERE connection_id = ? ORDER BY created_at DESC LIMIT 200`,
-            )
-            .all(id)
-          return htmlResponse(
-            connectionDetailView({
-              conn,
-              spentNowMsat: cycleSpentMsat(db, conn, new Date()),
-              transactions,
-              relays: r.ready.nostr.getRelayStatus(conn.relays),
-            }),
-          )
+          return htmlResponse(connectionDetail(conn, r.ready))
+        },
+      },
+      '/connections/:id/edit': {
+        POST: async (req) => {
+          const csrf = csrfGuard(req)
+          if (csrf) return csrf
+          const r = requireReady()
+          if (!r.ok) return r.response
+          const id = Number.parseInt(req.params.id, 10)
+          const conn = Number.isFinite(id) ? findConnectionById(db, id) : null
+          if (!conn || conn.revokedAt !== null) return new Response('Not found', { status: 404 })
+          const { typed, ...input } = readConnectionForm(await req.formData())
+          if (input.error !== undefined) {
+            return htmlResponse(connectionDetail(conn, r.ready, { ...typed, error: input.error }), { status: 400 })
+          }
+          updateConnection(db, id, input)
+          return seeOther(`/connections/${id}`)
         },
       },
       '/connections/:id/revoke': {
@@ -1980,6 +1982,40 @@ async function currentLnMax(ready: { lightning?: LightningRails; wallet: Wallet;
 
 const LN_DRAIN_NOTE =
   'This is the whole balance: nothing comes back as change. If it is refused, some coins are too close to expiry to fund a swap — Refresh, then try again. If the payment fails, the funds come back.'
+
+/** The label and budget fields of the new-connection and the edit form. */
+function readConnectionForm(form: { get(name: string): unknown }): {
+  typed: ConnectionFields
+  label: string | null
+  budgetMsat: number | null
+  budgetRenewal: BudgetRenewal
+  error?: string
+} {
+  const text = (name: string): string | undefined => {
+    const v = form.get(name)
+    return typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined
+  }
+  const typed: ConnectionFields = {
+    label: text('label'),
+    budgetSats: text('budget_sats'),
+    budgetRenewal: text('budget_renewal'),
+  }
+  // Renewal is meaningless without a cap — unlimited connections are
+  // stored as 'never' regardless of what the form said. A missing/empty
+  // field also reads as 'never' (lenient for hand-rolled POSTs);
+  // only an explicit unknown value is rejected.
+  const read = { typed, label: typed.label ?? null, budgetMsat: null, budgetRenewal: 'never' as const }
+  if (typed.budgetSats === undefined) return read
+  const n = Number.parseInt(typed.budgetSats, 10)
+  if (!Number.isFinite(n) || n < 0 || String(n) !== typed.budgetSats) {
+    return { ...read, error: 'budget must be a non-negative integer (sats)' }
+  }
+  const budgetRenewal = parseBudgetRenewal(typed.budgetRenewal ?? 'never')
+  if (budgetRenewal === null) {
+    return { ...read, error: 'budget renewal must be one of: never, daily, weekly, monthly' }
+  }
+  return { ...read, budgetMsat: n * 1000, budgetRenewal }
+}
 
 function lnFeeRows(p: LnPreview): Array<{ label: string; value: string }> {
   return [

@@ -9,6 +9,7 @@ import {
   markEventProcessed,
   revokeConnection,
   serviceSecretBytes,
+  updateConnection,
 } from '../../src/nostr/connections'
 import { openTempDb, type TempDb } from '../helpers/db'
 
@@ -83,6 +84,18 @@ describe('connections', () => {
     const { active, revoked } = listAllConnections(temp.db)
     expect(active).toHaveLength(0)
     expect(revoked).toHaveLength(1)
+  })
+
+  test('updateConnection changes label and budget only, and never a revoked row', () => {
+    const before = createConnection(temp.db, { label: 'a', relays: RELAYS, budgetMsat: 5_000, budgetRenewal: 'daily' }).connection
+    const other = createConnection(temp.db, { label: 'other', relays: RELAYS }).connection
+    expect(updateConnection(temp.db, before.id, { label: 'b', budgetMsat: null, budgetRenewal: 'never' })).toBe(true)
+    expect(findConnectionById(temp.db, before.id)).toEqual({ ...before, label: 'b', budgetMsat: null, budgetRenewal: 'never' })
+    expect(findConnectionById(temp.db, other.id)).toEqual(other)
+
+    revokeConnection(temp.db, before.id)
+    expect(updateConnection(temp.db, before.id, { label: 'c', budgetMsat: 1, budgetRenewal: 'daily' })).toBe(false)
+    expect(findConnectionById(temp.db, before.id)?.label).toBe('b')
   })
 
   test('serviceSecretBytes returns 32 bytes matching the stored hex', () => {

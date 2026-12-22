@@ -436,6 +436,83 @@ describe('web server', () => {
     expect(detail).toContain('Budget resets')
   })
 
+  test('a new connection starts on the daily renewal', async () => {
+    const body = await (await fetch(`${base}/connections/new`)).text()
+    expect(body).toMatch(/value="daily" selected/)
+    expect(body.match(/ selected/g)).toHaveLength(1)
+  })
+
+  describe('editing a connection', () => {
+    const row = (id: number) =>
+      temp.db
+        .query<{ label: string | null; budget_msat: number | null; budget_renewal: string }, [number]>(
+          'SELECT label, budget_msat, budget_renewal FROM connections WHERE id = ?',
+        )
+        .get(id)!
+    const make = async (fields: Record<string, string>): Promise<number> => {
+      await fetch(`${base}/connections/new`, { method: 'POST', body: new URLSearchParams(fields) })
+      return temp.db.query<{ id: number }, []>('SELECT id FROM connections ORDER BY id DESC LIMIT 1').get()!.id
+    }
+    const edit = (id: number | string, fields: Record<string, string>, headers?: Record<string, string>) =>
+      fetch(`${base}/connections/${id}/edit`, { method: 'POST', body: new URLSearchParams(fields), redirect: 'manual', headers })
+
+    test('the form shows the current values; saving changes them', async () => {
+      const id = await make({ label: 'old "name"', budget_sats: '1000', budget_renewal: 'weekly' })
+      const form = await (await fetch(`${base}/connections/${id}`)).text()
+      expect(form).toContain('value="old &quot;name&quot;"')
+      expect(form).toContain('name="budget_sats" min="0" placeholder="" value="1000"')
+      expect(form).toMatch(/value="weekly" selected/)
+
+      const res = await edit(id, { label: 'new name', budget_sats: '300', budget_renewal: 'daily' })
+      expect(res.status).toBe(303)
+      expect(res.headers.get('location')).toBe(`/connections/${id}`)
+      expect(row(id)).toEqual({ label: 'new name', budget_msat: 300_000, budget_renewal: 'daily' })
+      expect(await (await fetch(`${base}/connections`)).text()).toContain('new name')
+    })
+
+    test('emptied fields: no label, unlimited; the form then offers daily again', async () => {
+      const id = await make({ label: 'x', budget_sats: '1000', budget_renewal: 'monthly' })
+      await edit(id, { label: '', budget_sats: '', budget_renewal: 'monthly' })
+      expect(row(id)).toEqual({ label: null, budget_msat: null, budget_renewal: 'never' })
+      expect(await (await fetch(`${base}/connections/${id}`)).text()).toMatch(/value="daily" selected/)
+    })
+
+    test('a cap under what was spent: both pages show it', async () => {
+      const id = await make({ budget_sats: '10000', budget_renewal: 'daily' })
+      temp.db
+        .query(
+          `INSERT INTO transactions (connection_id, type, request_event_id, invoice, payment_hash, amount_msat, state, created_at)
+           VALUES (?, 'outgoing', 'evt-edit-spent', 'lnbc1', 'hash-edit-spent', 5000000, 'settled', ?)`,
+        )
+        .run(id, Math.floor(Date.now() / 1000))
+      await edit(id, { budget_sats: '1000', budget_renewal: 'daily' })
+      for (const path of ['/connections', `/connections/${id}`]) {
+        expect(await (await fetch(base + path)).text()).toContain('5,000 / 1,000 sats · daily')
+      }
+    })
+
+    test('a bad budget is refused with what was typed, and changes nothing', async () => {
+      const id = await make({ label: 'keep', budget_sats: '1000', budget_renewal: 'daily' })
+      const res = await edit(id, { label: 'typed', budget_sats: '-5', budget_renewal: 'weekly' })
+      expect(res.status).toBe(400)
+      const body = await res.text()
+      expect(body).toContain('budget must be')
+      expect(body).toContain('<details open>')
+      expect(body).toContain('value="typed"')
+      expect(row(id)).toEqual({ label: 'keep', budget_msat: 1_000_000, budget_renewal: 'daily' })
+    })
+
+    test('not from another site, nor on a revoked or missing connection', async () => {
+      const id = await make({ label: 'keep' })
+      expect((await edit(id, { label: 'evil' }, { origin: 'https://evil.example' })).status).toBe(403)
+      await fetch(`${base}/connections/${id}/revoke`, { method: 'POST' })
+      expect((await edit(id, { label: 'late' })).status).toBe(404)
+      expect(await (await fetch(`${base}/connections/${id}`)).text()).not.toContain('Edit label and budget')
+      expect((await edit(999_999, { label: 'x' })).status).toBe(404)
+      expect(row(id).label).toBe('keep')
+    })
+  })
+
   test('GET /send renders the form + breakdown', async () => {
     const res = await fetch(`${base}/send`)
     expect(res.status).toBe(200)
