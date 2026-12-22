@@ -38,6 +38,7 @@ import { BridgePool } from './nostr/pool'
 import { createRelayGate } from './nostr/relay_gate'
 import { startNotifier, type Notifier, type NotifyFn } from './nostr/notifier'
 import { listActiveConnections, prunePersistedEvents } from './nostr/connections'
+import { localRelayAnswers } from './nostr/local_relay'
 import { createWebApp, type AppStateRef, type SwrCaches } from './web/server'
 import { arkswapdFeePercent, type SendData } from './send'
 import { SseHub } from './lib/sse'
@@ -858,6 +859,8 @@ export async function createBridge(p: Platform): Promise<Bridge> {
     serverOverrides,
     infra,
     qrScanner: () => p.qrScanner(),
+    // `nostrRelays` means no other relay, this device's included.
+    localRelay: cfg.nostrRelays ? undefined : () => localRelayAnswers(p.WebSocket),
   })
 
   const stop = async (): Promise<void> => {

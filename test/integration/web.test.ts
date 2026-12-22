@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { nip19 } from 'nostr-tools'
 import type { Config } from '../../src/config'
 import { ARK_SERVER_URL, ARKSWAPD_URL } from '../../src/defaults'
@@ -179,6 +179,7 @@ describe('web server', () => {
   let temp: TempDb
   let web: WebServer
   let base: string
+  let localRelayUp = false
 
   beforeAll(async () => {
     temp = openTempDb()
@@ -189,6 +190,7 @@ describe('web server', () => {
       sseHub: new SseHub(),
       outbox: STUB_OUTBOX,
       bootReady: async () => {},
+      localRelay: async () => localRelayUp,
     })
     base = web.url
   })
@@ -314,6 +316,61 @@ describe('web server', () => {
       .query<{ label: string }, []>(`SELECT label FROM connections ORDER BY id DESC LIMIT 1`)
       .get()
     expect(row?.label).toBe('test-client')
+  })
+
+  describe('a relay on this device', () => {
+    afterEach(() => {
+      localRelayUp = false
+    })
+    const lastRelays = () =>
+      JSON.parse(temp.db.query<{ r: string }, []>('SELECT relays_json AS r FROM connections ORDER BY id DESC LIMIT 1').get()!.r)
+    const count = () => temp.db.query<{ n: number }, []>('SELECT count(*) AS n FROM connections').get()!.n
+    const create = (fields: Record<string, string>) =>
+      fetch(`${base}/connections/new`, { method: 'POST', body: new URLSearchParams(fields) })
+
+    test('none answers: the form does not mention it, and the usual relays go in', async () => {
+      expect(await (await fetch(`${base}/connections/new`)).text()).not.toContain('local relay')
+      const body = await (await create({ label: 'usual' })).text()
+      expect(lastRelays()).toEqual(['wss://r'])
+      expect(body).toContain('<svg')
+    })
+
+    test('one answers: asked about, yes preselected; yes puts it in alone', async () => {
+      localRelayUp = true
+      const form = await (await fetch(`${base}/connections/new`)).text()
+      expect(form).toContain('Use the local relay on this device?')
+      expect(form).toMatch(/value="local" checked/)
+      expect(form).not.toMatch(/value="usual" checked/)
+
+      const body = await (await create({ label: 'here', relay: 'local' })).text()
+      expect(lastRelays()).toEqual(['ws://127.0.0.1:4869/'])
+      const uri = /nostr\+walletconnect:[^<]+/.exec(body)![0].replaceAll('&amp;', '&')
+      expect(new URL(uri).searchParams.getAll('relay')).toEqual(['ws://127.0.0.1:4869/'])
+      // Another device's camera would get a connection that can't work there.
+      expect(body).not.toContain('<svg')
+    })
+
+    test('one answers, but no: the usual relays, as before', async () => {
+      localRelayUp = true
+      await create({ relay: 'usual' })
+      expect(lastRelays()).toEqual(['wss://r'])
+    })
+
+    test('gone by the time the form is sent: refused, nothing created', async () => {
+      const before = count()
+      const res = await create({ label: 'kept', relay: 'local' })
+      expect(res.status).toBe(400)
+      const body = await res.text()
+      expect(body).toContain('stopped answering')
+      expect(body).toContain('value="kept"')
+      expect(count()).toBe(before)
+    })
+
+    test('a refused budget keeps the answer', async () => {
+      localRelayUp = true
+      const body = await (await create({ relay: 'usual', budget_sats: 'twelve' })).text()
+      expect(body).toMatch(/value="usual" checked/)
+    })
   })
 
   test('POST /connections/new rejects bad budget input with 400', async () => {

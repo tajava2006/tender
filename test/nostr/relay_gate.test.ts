@@ -52,6 +52,21 @@ describe('relay gate', () => {
     expect(waits).toEqual([5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000, 300_000])
   })
 
+  test('a relay on this device is retried within 15s, and goes quiet once there', () => {
+    const lines: string[] = []
+    let clock = 1_000_000
+    const pool = { listConnectionStatus: () => new Map() } as unknown as SimplePool
+    const gate = createRelayGate({ pool, now: () => clock, random: () => 0.5, log: (l) => lines.push(l) })
+    const waits: number[] = []
+    for (let i = 0; i < 6; i++) {
+      gate.failed('ws://127.0.0.1:4869/')
+      waits.push(gate.retryInMs('ws://127.0.0.1:4869/'))
+      clock += waits.at(-1)!
+    }
+    expect(waits).toEqual([5_000, 10_000, 15_000, 15_000, 15_000, 15_000])
+    expect(lines).toHaveLength(3)
+  })
+
   test('every joiner of one failed attempt reporting it counts once', () => {
     const h = harness()
     for (let i = 0; i < 10; i++) h.gate.failed(URL)

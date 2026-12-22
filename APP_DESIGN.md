@@ -541,6 +541,23 @@ loopback port:
   port must equal `p.http.port`, which the host sets to the ephemeral port
   (`src/web/server.ts:234-244`).
 
+One path is not the UI's. `/local-relay/<secret>` passes a WebSocket on to
+the relay app on the device (Citrine, `127.0.0.1:4869`), for a connection
+made on the local relay:
+
+- Citrine (since 3.4) answers 403 to a socket with a web page's `Origin` and
+  takes one without, as an app sends. A WebView always adds the page's, and
+  the worker's page can't change origin: its storage, the wallet database,
+  belongs to that origin. So the handshake goes out from Kotlin without the
+  header, and the bytes after it pass through unread.
+- The worker can't send the cookie (another site, `SameSite=Strict`), so
+  the path carries a second random secret, minted with the token. Without
+  one, any web page on the device could reach the relay through us and undo
+  Citrine's check. Chromium prints the URL when a socket fails;
+  `HostService` keeps that line out of the log.
+- Only `src/host/relay_tunnel.ts` knows. The core, the pool and the URI say
+  `ws://127.0.0.1:4869/`.
+
 Rejected alternatives:
 
 - `shouldInterceptRequest` in the UI WebView: it has no request bodies, so

@@ -17,6 +17,10 @@ import { normalizeURL } from 'nostr-tools/utils'
 
 const BASE_DELAY_MS = 5_000
 const MAX_DELAY_MS = 5 * 60_000
+// A relay on this device (nostr/local_relay.ts) is nobody's to spam, and it
+// comes back when its app does: waiting out five minutes would keep every
+// payment of its connections waiting too.
+const LOOPBACK_MAX_DELAY_MS = 15_000
 const JITTER = 0.2
 // Same budget the pool gives its own subscribe/publish connects.
 const CONNECT_TIMEOUT_MS = 3_000
@@ -82,9 +86,14 @@ export function createRelayGate(opts: RelayGateOptions): RelayGate {
 
   const penalize = (url: string, s: RelayState, why: string): void => {
     s.failures++
-    const exp = Math.min(baseDelayMs * 2 ** (s.failures - 1), maxDelayMs)
+    const local = isLoopback(url)
+    const cap = local ? Math.min(LOOPBACK_MAX_DELAY_MS, maxDelayMs) : maxDelayMs
+    const step = baseDelayMs * 2 ** (s.failures - 1)
+    const exp = Math.min(step, cap)
     const delay = Math.round(exp * (1 + JITTER * (2 * random() - 1)))
     s.blockedUntil = now() + delay
+    // An app left off all day would fill the log at this rate: it is quiet once at the cap.
+    if (local && step >= 2 * cap) return
     log(
       `nostr: relay ${url} ${why} (failure #${s.failures}) — next attempt in ${Math.round(delay / 1000)}s`,
     )
@@ -157,6 +166,14 @@ export function createRelayGate(opts: RelayGateOptions): RelayGate {
       if (!s) return 0
       return Math.max(0, s.blockedUntil - now())
     },
+  }
+}
+
+function isLoopback(url: string): boolean {
+  try {
+    return new URL(url).hostname === '127.0.0.1'
+  } catch {
+    return false
   }
 }
 

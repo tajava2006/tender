@@ -13,6 +13,7 @@ import { configFrom, type ConfigOverrides } from '../config'
 import type { Db } from '../db'
 import { createBridge, type Bridge } from '../core'
 import { html, type RawHtml } from '../lib/html'
+import { tunnelledWebSocket } from './relay_tunnel'
 import { servePort, type MessagePortLike, type PortIngress } from './port_ingress'
 import { WasmDb } from './wasm_db'
 
@@ -21,6 +22,8 @@ export interface WorkerInit {
   t: 'init'
   /** LoopbackServer's ephemeral port: the core's Origin guard compares against it. */
   httpPort: number
+  /** Where LoopbackServer passes a socket on to the relay app on this device (relay_tunnel.ts). */
+  localRelay: string
   /** files/config.json from app storage, if a developer put one there; {} otherwise. */
   overrides: ConfigOverrides
   /**
@@ -95,7 +98,7 @@ async function boot(init: WorkerInit): Promise<void> {
     openDb: () => opened,
     knownAccount: init.account,
     openImage: (bytes) => WasmDb.deserialize(sqlite!, bytes),
-    WebSocket,
+    WebSocket: tunnelledWebSocket(WebSocket, init.localRelay),
     qrScanner,
   })
   console.log(`worker: core up after ${Date.now() - startedAt} ms`)

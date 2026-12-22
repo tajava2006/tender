@@ -5,7 +5,7 @@ import { decodeInvoice } from '../lib/bolt11'
 import type { Config } from '../config'
 import type { ServerOverrides } from '../config'
 import { createRouter, defineRoutes, seeOther, type HttpMethod } from './router'
-import { ARK_SERVER_URL, ARKSWAPD_URL, EXIT_QUARANTINE_DM_GRACE_MS, type Network } from '../defaults'
+import { ARK_SERVER_URL, ARKSWAPD_URL, EXIT_QUARANTINE_DM_GRACE_MS, LOCAL_RELAY_URL, type Network } from '../defaults'
 import {
   setServerRow,
   clearServerRow,
@@ -78,7 +78,7 @@ import type { TransactionRow } from '../lib/transaction'
 import { dashboardView } from './views/dashboard'
 import type { InfraHealth } from '../infra_health'
 import { connectionsListView } from './views/connections'
-import { newConnectionForm, newConnectionResultView } from './views/new_connection'
+import { newConnectionForm, newConnectionResultView, type RelayChoice } from './views/new_connection'
 import { connectionDetailView } from './views/connection_detail'
 import { setupGeneratedView, setupView, type ServerChoice } from './views/setup'
 import { degradedView } from './views/degraded'
@@ -242,6 +242,8 @@ export interface WebServerDeps {
   infra?: InfraHealth
   /** The QR scanner script (Platform.qrScanner). Absent: no Scan button. */
   qrScanner?: () => Promise<string>
+  /** Does a relay on this device answer (nostr/local_relay.ts)? Absent: never offered. */
+  localRelay?: () => Promise<boolean>
 }
 
 /** The UI as a fetch handler; the host decides how requests reach it. */
@@ -270,6 +272,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
     startAccount,
     openImage,
     qrScanner,
+    localRelay = async () => false,
     lostAccount,
     notify,
     validateServer = validateServerSet,
@@ -1022,12 +1025,12 @@ export function createWebApp(deps: WebServerDeps): WebApp {
         },
       },
       '/connections/new': {
-        GET: (req) => {
+        GET: async (req) => {
           const g = readGuard(req)
           if (g) return g
           const r = requireReady()
           if (!r.ok) return r.response
-          return htmlResponse(newConnectionForm())
+          return htmlResponse(newConnectionForm({ localRelay: await localRelay() }))
         },
         POST: async (req) => {
           const csrf = csrfGuard(req)
@@ -1042,22 +1045,27 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           const budgetSatsStr =
             typeof rawBudget === 'string' && rawBudget.trim() !== '' ? rawBudget.trim() : null
 
+          const relay: RelayChoice = form.get('relay') === 'local' ? 'local' : 'usual'
+          const refuse = async (error: string): Promise<Response> => {
+            const renewal = form.get('budget_renewal')
+            return htmlResponse(
+              newConnectionForm({
+                error,
+                label: label ?? undefined,
+                budgetSats: budgetSatsStr ?? undefined,
+                budgetRenewal: typeof renewal === 'string' ? renewal : undefined,
+                localRelay: await localRelay(),
+                relay,
+              }),
+              { status: 400 },
+            )
+          }
+
           let budgetMsat: number | null = null
           if (budgetSatsStr !== null) {
             const n = Number.parseInt(budgetSatsStr, 10)
             if (!Number.isFinite(n) || n < 0 || String(n) !== budgetSatsStr) {
-              return htmlResponse(
-                newConnectionForm({
-                  error: 'budget must be a non-negative integer (sats)',
-                  label: label ?? undefined,
-                  budgetSats: budgetSatsStr,
-                  budgetRenewal:
-                    typeof form.get('budget_renewal') === 'string'
-                      ? (form.get('budget_renewal') as string)
-                      : undefined,
-                }),
-                { status: 400 },
-              )
+              return refuse('budget must be a non-negative integer (sats)')
             }
             budgetMsat = n * 1000
           }
@@ -1070,25 +1078,24 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           let budgetRenewal: BudgetRenewal = 'never'
           if (budgetMsat !== null && typeof rawRenewal === 'string' && rawRenewal !== '') {
             const parsed = parseBudgetRenewal(rawRenewal)
-            if (parsed === null) {
-              return htmlResponse(
-                newConnectionForm({
-                  error: 'budget renewal must be one of: never, daily, weekly, monthly',
-                  label: label ?? undefined,
-                  budgetSats: budgetSatsStr ?? undefined,
-                }),
-                { status: 400 },
-              )
-            }
+            if (parsed === null) return refuse('budget renewal must be one of: never, daily, weekly, monthly')
             budgetRenewal = parsed
+          }
+
+          // The relays are baked in for the connection's life: one made on a
+          // relay that is already gone would never carry a request.
+          if (relay === 'local' && !(await localRelay())) {
+            return refuse('The local relay stopped answering. Start it and open this page again, or create the connection on the usual relays.')
           }
 
           const { connection, uri } = createConnection(db, {
             label,
             // Snapshot the outbox at this moment — the URI baking it
             // in is what NWC clients will use forever, even if the
-            // outbox list changes later.
-            relays: outbox.getOutboxRelays(),
+            // outbox list changes later. The local relay goes in alone:
+            // clients pick one of the relays (often the first, some the last),
+            // and any other would take the request off the device again.
+            relays: relay === 'local' ? [LOCAL_RELAY_URL] : outbox.getOutboxRelays(),
             budgetMsat,
             budgetRenewal,
           })
@@ -1102,7 +1109,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
             newConnectionResultView({
               connectionId: connection.id,
               uri,
-              qrSvg: qrSvg(uri),
+              qrSvg: relay === 'local' ? undefined : qrSvg(uri),
             }),
           )
         },

@@ -209,6 +209,10 @@ worth knowing first:
    a label, optionally set a per-connection budget in sats, submit.
 2. Copy the `nostr+walletconnect://…` URI or scan the QR code into
    your nostr client.
+   If a relay app such as [Citrine](https://github.com/greenart7c3/Citrine)
+   runs on the same device, the form asks whether to use it. Requests then
+   never leave the device, so payments answer sooner, but the connection
+   works only for an app on that device and only while the relay app is on.
 3. The connection works immediately — the bridge publishes the info
    event and starts listening before the page even renders.
 

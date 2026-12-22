@@ -15,8 +15,8 @@ schema rationale, footguns); this file is just the orientation.
 src/
   defaults.ts                — static config (network, ASP, http bind/port)
                                + OUTBOX_FALLBACK_PUBKEY,
-                               OUTBOX_BOOTSTRAP_RELAYS, NWC_RELAYS_FALLBACK.
-                               No env vars
+                               OUTBOX_BOOTSTRAP_RELAYS, NWC_RELAYS_FALLBACK,
+                               LOCAL_RELAY_URL. No env vars
   config.ts                  — Config + configFrom(overrides) over
                                defaults, serverOverridesFrom (the server
                                pins). Reading the override file is the
@@ -143,7 +143,10 @@ src/
                                port_ingress.ts (message port ↔ Request/
                                Response framing, APP_DESIGN.md §6.2),
                                worker_page.ts (the service page: starts the
-                               worker, hands it the port), wasm_db.ts (Db
+                               worker, hands it the port), relay_tunnel.ts
+                               (the local relay's socket goes through
+                               LoopbackServer, which leaves out the WebView's
+                               Origin; Citrine refuses one), wasm_db.ts (Db
                                over sqlite-wasm, matched to bun:sqlite by
                                test/unit/wasm_db.test.ts)
   nostr/
@@ -179,9 +182,15 @@ src/
                                per-relay warn, never throws)
     relay_gate.ts            — the one place that decides whether a NEW
                                socket to a relay may be opened: per-relay
-                               exponential backoff (5s → 5min, jittered).
+                               exponential backoff (5s → 5min, jittered;
+                               → 15s for the relay on this device).
                                Installed as pool.allowConnectingToRelay;
                                direct callers use gate.ensure()
+    local_relay.ts           — does a relay app on this device (Citrine,
+                               ws://127.0.0.1:4869) answer a REQ? If so
+                               /connections/new asks whether to use it, and
+                               yes bakes in that relay alone. Used by nothing
+                               else; not asked when config.json pins nostrRelays
     persistent_sub.ts        — self-healing subscription wrapper: one
                                sub per relay, re-issues the REQ whenever
                                the socket goes away (the only recovery
@@ -460,7 +469,8 @@ row exists. Logs go to stdout; when running in background pipe to
   Include it in `get_balance` responses.
 - **One subscription per connection, on `conn.relays`.** Each
   connection has its own relay set (`relays_json` column), baked
-  from the outbox watcher at create time. A
+  from the outbox watcher at create time (or the local relay alone, if
+  the user chose it on the form). A
   single multi-pubkey filter would create a race window on revoke;
   per-connection SubCloser map makes revoke O(1) Map.delete with
   no race. Outbox updates affect *new* connections only — existing
@@ -482,7 +492,8 @@ row exists. Logs go to stdout; when running in background pipe to
   the network (5s doubling to a 5min cap; a connection must hold 60s
   before the count resets, so connect-then-kick relays keep
   escalating). Subscribes and publishes are covered by the hook;
-  anything calling `pool.ensureRelay` directly must use
+  the one socket outside it is `local_relay.ts`'s one-shot probe of
+  127.0.0.1; anything calling `pool.ensureRelay` directly must use
   `relayGate.ensure()` instead — which also supplies the connect
   timeout: nostr-tools shares one connection promise per relay and
   only its creator sets a timeout, so one bare `ensureRelay` against a
