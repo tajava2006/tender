@@ -29,7 +29,7 @@ function editForm(conn: Connection, refused?: ConnectionFields & { error: string
   const fields: ConnectionFields = refused ?? {
     label: conn.label ?? undefined,
     budgetSats: conn.budgetMsat === null ? undefined : String(Math.floor(conn.budgetMsat / 1000)),
-    // Without a budget the stored renewal means nothing: offer the form's default.
+    // Unlimited (made before a budget was required): the stored renewal means nothing.
     budgetRenewal: conn.budgetMsat === null ? undefined : conn.budgetRenewal,
   }
   return html`

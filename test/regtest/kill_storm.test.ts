@@ -324,7 +324,7 @@ describe.skipIf(!ARKSWAPD_URL)('kill storm: SIGKILL the bridge mid-swap, restart
     expect([200, 303]).toContain(r.status)
     await ready()
 
-    const created = await (await form('/connections/new', { label: 'kill-storm' })).text()
+    const created = await (await form('/connections/new', { label: 'kill-storm', budget_sats: '100000000' })).text()
     const uri = created.match(/nostr\+walletconnect:\/\/[^"'<\s]+/)![0].replace(/&amp;/g, '&')
     const u = new URL(uri.replace('nostr+walletconnect://', 'http://'))
     service = u.hostname

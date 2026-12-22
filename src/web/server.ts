@@ -1987,7 +1987,7 @@ const LN_DRAIN_NOTE =
 function readConnectionForm(form: { get(name: string): unknown }): {
   typed: ConnectionFields
   label: string | null
-  budgetMsat: number | null
+  budgetMsat: number
   budgetRenewal: BudgetRenewal
   error?: string
 } {
@@ -2000,16 +2000,13 @@ function readConnectionForm(form: { get(name: string): unknown }): {
     budgetSats: text('budget_sats'),
     budgetRenewal: text('budget_renewal'),
   }
-  // Renewal is meaningless without a cap — unlimited connections are
-  // stored as 'never' regardless of what the form said. A missing/empty
-  // field also reads as 'never' (lenient for hand-rolled POSTs);
-  // only an explicit unknown value is rejected.
-  const read = { typed, label: typed.label ?? null, budgetMsat: null, budgetRenewal: 'never' as const }
-  if (typed.budgetSats === undefined) return read
-  const n = Number.parseInt(typed.budgetSats, 10)
+  const read = { typed, label: typed.label ?? null, budgetMsat: 0, budgetRenewal: 'never' as const }
+  // Required: a field left empty by accident must not hand an app the whole wallet.
+  const n = Number.parseInt(typed.budgetSats ?? '', 10)
   if (!Number.isFinite(n) || n < 0 || String(n) !== typed.budgetSats) {
-    return { ...read, error: 'budget must be a non-negative integer (sats)' }
+    return { ...read, error: 'budget must be a whole number of sats, 0 or more' }
   }
+  // A missing renewal reads as 'never', the strictest (hand-rolled POSTs).
   const budgetRenewal = parseBudgetRenewal(typed.budgetRenewal ?? 'never')
   if (budgetRenewal === null) {
     return { ...read, error: 'budget renewal must be one of: never, daily, weekly, monthly' }

@@ -89,8 +89,8 @@ describe('connections', () => {
   test('updateConnection changes label and budget only, and never a revoked row', () => {
     const before = createConnection(temp.db, { label: 'a', relays: RELAYS, budgetMsat: 5_000, budgetRenewal: 'daily' }).connection
     const other = createConnection(temp.db, { label: 'other', relays: RELAYS }).connection
-    expect(updateConnection(temp.db, before.id, { label: 'b', budgetMsat: null, budgetRenewal: 'never' })).toBe(true)
-    expect(findConnectionById(temp.db, before.id)).toEqual({ ...before, label: 'b', budgetMsat: null, budgetRenewal: 'never' })
+    expect(updateConnection(temp.db, before.id, { label: 'b', budgetMsat: 9_000, budgetRenewal: 'weekly' })).toBe(true)
+    expect(findConnectionById(temp.db, before.id)).toEqual({ ...before, label: 'b', budgetMsat: 9_000, budgetRenewal: 'weekly' })
     expect(findConnectionById(temp.db, other.id)).toEqual(other)
 
     revokeConnection(temp.db, before.id)

@@ -16,6 +16,7 @@ export interface Connection {
    * when the outbox default changes.
    */
   relays: string[]
+  /** null = unlimited: only a connection made before the form required a budget. */
   budgetMsat: number | null
   budgetRenewal: BudgetRenewal
   /**
@@ -151,7 +152,7 @@ export function createConnection(
 export function updateConnection(
   db: Db,
   id: number,
-  args: { label: string | null; budgetMsat: number | null; budgetRenewal: BudgetRenewal },
+  args: { label: string | null; budgetMsat: number; budgetRenewal: BudgetRenewal },
 ): boolean {
   return (
     db

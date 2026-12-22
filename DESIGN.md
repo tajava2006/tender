@@ -158,7 +158,7 @@ connections (
   service_pubkey_hex  TEXT    NOT NULL UNIQUE,
   client_pubkey_hex   TEXT    NOT NULL,
   relays_json         TEXT    NOT NULL DEFAULT '[]',
-  budget_msat         INTEGER,                    -- null = unlimited
+  budget_msat         INTEGER,                    -- null = unlimited (rows from before the form required one)
   budget_renewal      TEXT    NOT NULL DEFAULT 'never',  -- daily|weekly|monthly|never
   spent_msat          INTEGER NOT NULL DEFAULT 0, -- lifetime, fee-inclusive
   expires_at          INTEGER,

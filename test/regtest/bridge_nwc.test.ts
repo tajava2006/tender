@@ -117,7 +117,7 @@ describe.skipIf(!ARKSWAPD_URL)('the bridge process over NWC on regtest', () => {
     expect([200, 303]).toContain(r.status)
     await waitFor('ready mode', async () => ((await page('/')).includes('Dashboard') ? true : undefined), 120_000)
 
-    const created = await (await form('/connections/new', { label: 'drill' })).text()
+    const created = await (await form('/connections/new', { label: 'drill', budget_sats: '100000000' })).text()
     const uri = created.match(/nostr\+walletconnect:\/\/[^"'<\s]+/)![0].replace(/&amp;/g, '&')
     const u = new URL(uri.replace('nostr+walletconnect://', 'http://'))
     service = u.hostname
