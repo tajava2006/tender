@@ -28,11 +28,11 @@ export function connectionFields(args: ConnectionFields): RawHtml {
       <input type="text" name="label" maxlength="80" placeholder="e.g. amethyst on phone" value="${args.label ?? ''}" />
     </label>
     <label>
-      Budget in sats (optional, leave empty for unlimited)
-      <input type="number" name="budget_sats" min="0" placeholder="" value="${args.budgetSats ?? ''}" />
+      Budget in sats
+      <input type="number" name="budget_sats" min="0" required placeholder="e.g. 1000" value="${args.budgetSats ?? ''}" />
     </label>
     <label>
-      Budget renewal (ignored when no budget is set)
+      Budget renewal
       <select name="budget_renewal">
         ${BUDGET_RENEWALS.map(
           (r) => html`<option value="${r}" ${r === renewal ? raw('selected') : ''}>${RENEWAL_LABELS[r]}</option>`,

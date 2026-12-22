@@ -206,7 +206,7 @@ worth knowing first:
 ## Connecting a nostr client
 
 1. Open <http://127.0.0.1:4282/connections/new>, give the connection
-   a label, optionally set a per-connection budget in sats, submit.
+   a budget in sats (0 = it can't pay) and optionally a label, submit.
 2. Copy the `nostr+walletconnect://…` URI or scan the QR code into
    your nostr client.
    If a relay app such as [Citrine](https://github.com/greenart7c3/Citrine)

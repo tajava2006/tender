@@ -55,9 +55,11 @@ export async function handlePayInvoice(
   // LN itself refuses to double-settle a payment hash, but a retried request
   // would otherwise mint a fresh swap — burning the swap fee and locking the
   // funding for T. Replay the stored preimage instead.
+  // (The +s here and below leave SQLite the payment-hash index only: it would
+  // otherwise read every settled payment, or every one of this connection's.)
   const settled = deps.db
     .query<{ preimage: string }, [string]>(
-      `SELECT preimage FROM transactions WHERE type = 'outgoing' AND payment_hash = ? AND state = 'settled' LIMIT 1`,
+      `SELECT preimage FROM transactions WHERE type = 'outgoing' AND payment_hash = ? AND +state = 'settled' LIMIT 1`,
     )
     .get(decoded.paymentHash)
   if (settled?.preimage) {
@@ -67,7 +69,7 @@ export async function handlePayInvoice(
   // than run a concurrent second swap.
   const inFlight = deps.db
     .query<{ id: number }, [number, string]>(
-      `SELECT id FROM transactions WHERE connection_id = ? AND type = 'outgoing' AND payment_hash = ? AND state = 'pending' LIMIT 1`,
+      `SELECT id FROM transactions WHERE +connection_id = ? AND type = 'outgoing' AND payment_hash = ? AND +state = 'pending' LIMIT 1`,
     )
     .get(deps.conn.id, decoded.paymentHash)
   if (inFlight) {

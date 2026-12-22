@@ -80,8 +80,10 @@ export function cycleSpentMsat(
       .get(conn.id)
     const row = db
       .query<{ total: number }, [number]>(
+        // The + keeps SQLite off the connection index, which would read every
+        // payment this connection ever made to find the few still pending.
         `SELECT COALESCE(SUM(amount_msat), 0) AS total FROM transactions
-         WHERE connection_id = ? AND type = 'outgoing' AND state = 'pending'`,
+         WHERE +connection_id = ? AND type = 'outgoing' AND state = 'pending'`,
       )
       .get(conn.id)
     return (counter?.spent_msat ?? 0) + (row?.total ?? 0)

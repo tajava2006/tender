@@ -257,6 +257,28 @@ describe('handlers', () => {
       expect(await pay('evt-next-day')).toMatchObject({ preimage })
     })
 
+    test("the checks before a payment don't read the whole payment history", async () => {
+      const conn = createConnection(temp.db, { label: null, relays: ['wss://r'], budgetMsat: 10_000_000, budgetRenewal: 'never' }).connection
+      const seen: string[] = []
+      const db = new Proxy(temp.db, {
+        get(target, key) {
+          if (key === 'query') return (sql: string) => (seen.push(sql), target.query(sql))
+          const v = Reflect.get(target, key) as unknown
+          return typeof v === 'function' ? v.bind(target) : v
+        },
+      })
+      const { preimage, invoice } = knownPreimageInvoice()
+      await handlePayInvoice({ ...payDeps(conn, 'evt-plan', makeLightningStub({ preimage })), db }, { invoice })
+      const plans = seen
+        .filter((sql) => /^\s*SELECT/.test(sql) && sql.includes('FROM transactions') && !sql.includes('request_event_id'))
+        .map((sql) => temp.db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql.replaceAll('?', "'x'")}`).all().map((r) => r.detail).join())
+      expect(plans).toEqual([
+        'SEARCH transactions USING INDEX idx_transactions_payment_hash (payment_hash=?)',
+        'SEARCH transactions USING INDEX idx_transactions_payment_hash (payment_hash=?)',
+        'SEARCH transactions USING INDEX idx_transactions_state (state=?)', // state = 'pending'
+      ])
+    })
+
     test('pending payments reserve budget', async () => {
       const conn = createConnection(temp.db, { label: null, relays: ['wss://r'], budgetMsat: 2_500_000, budgetRenewal: 'daily' }).connection
       temp.db

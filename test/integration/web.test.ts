@@ -305,6 +305,7 @@ describe('web server', () => {
   test('POST /connections/new creates a connection and renders the URI/QR', async () => {
     const form = new FormData()
     form.set('label', 'test-client')
+    form.set('budget_sats', '1000')
     const res = await fetch(`${base}/connections/new`, { method: 'POST', body: form })
     expect(res.status).toBe(200)
     const body = await res.text()
@@ -326,7 +327,7 @@ describe('web server', () => {
       JSON.parse(temp.db.query<{ r: string }, []>('SELECT relays_json AS r FROM connections ORDER BY id DESC LIMIT 1').get()!.r)
     const count = () => temp.db.query<{ n: number }, []>('SELECT count(*) AS n FROM connections').get()!.n
     const create = (fields: Record<string, string>) =>
-      fetch(`${base}/connections/new`, { method: 'POST', body: new URLSearchParams(fields) })
+      fetch(`${base}/connections/new`, { method: 'POST', body: new URLSearchParams({ budget_sats: '1000', ...fields }) })
 
     test('none answers: the form does not mention it, and the usual relays go in', async () => {
       expect(await (await fetch(`${base}/connections/new`)).text()).not.toContain('local relay')
@@ -374,12 +375,16 @@ describe('web server', () => {
   })
 
   test('POST /connections/new rejects bad budget input with 400', async () => {
-    const form = new FormData()
-    form.set('budget_sats', 'twelve')
-    const res = await fetch(`${base}/connections/new`, { method: 'POST', body: form })
-    expect(res.status).toBe(400)
-    const body = await res.text()
-    expect(body).toContain('budget')
+    for (const bad of ['twelve', '-1', '1.5', '', null]) {
+      const form = new FormData()
+      form.set('label', 'no-budget')
+      if (bad !== null) form.set('budget_sats', bad)
+      const res = await fetch(`${base}/connections/new`, { method: 'POST', body: form })
+      expect(res.status).toBe(400)
+      expect(await res.text()).toContain('budget must be')
+    }
+    expect(temp.db.query(`SELECT count(*) AS n FROM connections WHERE label = 'no-budget'`).get()).toEqual({ n: 0 })
+    expect(await (await fetch(`${base}/connections/new`)).text()).toMatch(/name="budget_sats"[^>]* required/)
   })
 
   test('POST /connections/new rejects an unknown budget renewal with 400', async () => {
@@ -392,30 +397,18 @@ describe('web server', () => {
     expect(body).toContain('renewal')
   })
 
-  test('POST /connections/new persists the chosen renewal; unlimited forces never', async () => {
+  test('POST /connections/new persists the chosen renewal', async () => {
     const form = new FormData()
     form.set('budget_sats', '1000')
     form.set('budget_renewal', 'weekly')
-    let res = await fetch(`${base}/connections/new`, { method: 'POST', body: form })
+    const res = await fetch(`${base}/connections/new`, { method: 'POST', body: form })
     expect(res.status).toBe(200)
-    let row = temp.db
+    const row = temp.db
       .query<{ budget_renewal: string }, []>(
         `SELECT budget_renewal FROM connections ORDER BY id DESC LIMIT 1`,
       )
       .get()
     expect(row?.budget_renewal).toBe('weekly')
-
-    // no budget → the renewal select is ignored, stored as 'never'
-    const unlimited = new FormData()
-    unlimited.set('budget_renewal', 'daily')
-    res = await fetch(`${base}/connections/new`, { method: 'POST', body: unlimited })
-    expect(res.status).toBe(200)
-    row = temp.db
-      .query<{ budget_renewal: string }, []>(
-        `SELECT budget_renewal FROM connections ORDER BY id DESC LIMIT 1`,
-      )
-      .get()
-    expect(row?.budget_renewal).toBe('never')
   })
 
   test('list and detail render the renewal + window spend', async () => {
@@ -450,7 +443,7 @@ describe('web server', () => {
         )
         .get(id)!
     const make = async (fields: Record<string, string>): Promise<number> => {
-      await fetch(`${base}/connections/new`, { method: 'POST', body: new URLSearchParams(fields) })
+      await fetch(`${base}/connections/new`, { method: 'POST', body: new URLSearchParams({ budget_sats: '1000', ...fields }) })
       return temp.db.query<{ id: number }, []>('SELECT id FROM connections ORDER BY id DESC LIMIT 1').get()!.id
     }
     const edit = (id: number | string, fields: Record<string, string>, headers?: Record<string, string>) =>
@@ -460,7 +453,7 @@ describe('web server', () => {
       const id = await make({ label: 'old "name"', budget_sats: '1000', budget_renewal: 'weekly' })
       const form = await (await fetch(`${base}/connections/${id}`)).text()
       expect(form).toContain('value="old &quot;name&quot;"')
-      expect(form).toContain('name="budget_sats" min="0" placeholder="" value="1000"')
+      expect(form).toMatch(/name="budget_sats"[^>]* value="1000"/)
       expect(form).toMatch(/value="weekly" selected/)
 
       const res = await edit(id, { label: 'new name', budget_sats: '300', budget_renewal: 'daily' })
@@ -470,11 +463,23 @@ describe('web server', () => {
       expect(await (await fetch(`${base}/connections`)).text()).toContain('new name')
     })
 
-    test('emptied fields: no label, unlimited; the form then offers daily again', async () => {
-      const id = await make({ label: 'x', budget_sats: '1000', budget_renewal: 'monthly' })
-      await edit(id, { label: '', budget_sats: '', budget_renewal: 'monthly' })
-      expect(row(id)).toEqual({ label: null, budget_msat: null, budget_renewal: 'never' })
-      expect(await (await fetch(`${base}/connections/${id}`)).text()).toMatch(/value="daily" selected/)
+    test('an emptied label goes; an emptied budget is refused', async () => {
+      const id = await make({ label: 'x', budget_renewal: 'monthly' })
+      expect((await edit(id, { label: '', budget_sats: '', budget_renewal: 'monthly' })).status).toBe(400)
+      expect(row(id).label).toBe('x')
+      await edit(id, { label: '', budget_sats: '1000', budget_renewal: 'monthly' })
+      expect(row(id)).toEqual({ label: null, budget_msat: 1_000_000, budget_renewal: 'monthly' })
+    })
+
+    test('an unlimited connection from before stays so until it is saved with a budget', async () => {
+      const id = await make({ label: 'old' })
+      temp.db.query(`UPDATE connections SET budget_msat = NULL, budget_renewal = 'never' WHERE id = ?`).run(id)
+      const page = await (await fetch(`${base}/connections/${id}`)).text()
+      expect(page).toContain('∞ (unlimited)')
+      expect(page).toMatch(/name="budget_sats"[^>]* value=""/)
+      expect(page).toMatch(/value="daily" selected/)
+      expect((await edit(id, { label: 'new', budget_sats: '' })).status).toBe(400)
+      expect(row(id)).toEqual({ label: 'old', budget_msat: null, budget_renewal: 'never' })
     })
 
     test('a cap under what was spent: both pages show it', async () => {
