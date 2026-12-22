@@ -120,6 +120,13 @@ export const startHttp = (config: ArkswapdConfig, log: Logger, api?: Api) => {
   const server = Bun.serve({
     hostname: config.http.host,
     port: config.http.port,
+    // Never close an idle connection first. nginx keeps its connections through
+    // the tunnel open to save a round trip on the next request, and if we hang up
+    // just as it puts a POST on one, it answers 502 without a retry — for
+    // /send/fund, a payment with no answer. Bun's default closes after 10 s, and
+    // its ceiling (255 s) is shorter than the gap between most payments. Only
+    // nginx reaches this port, and it bounds how many it leaves idle.
+    idleTimeout: 0,
     routes,
     fetch: (req, srv) => {
       if (push && new URL(req.url).pathname === '/v1/ws') {

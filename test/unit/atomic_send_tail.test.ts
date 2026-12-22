@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
 import { base64, hex } from '@scure/base'
 import { schnorr } from '@noble/curves/secp256k1.js'
-import { CSVMultisigTapscript, Transaction } from '@arkade-os/sdk'
+import { CachingOperatorProvider, CSVMultisigTapscript, RestOperatorProvider, Transaction } from '@arkade-os/sdk'
 import { buildVhtlc, policyFor, sendTimeouts } from 'arkswap-core'
 import { SqliteAtomicSwapRepository } from '../../src/atomic'
 import { atomicSend, inflightSends } from '../../src/atomic/send'
@@ -153,6 +153,7 @@ function rig(fundReply: (preimage: string) => { status: number; body: unknown })
   }) as unknown as typeof fetch
 
   const wallet = {
+    arkProvider: new CachingOperatorProvider(new RestOperatorProvider(ARKD)),
     identity: { xOnlyPublicKey: async () => USER },
     getSpendableVtxos: async () => [
       {

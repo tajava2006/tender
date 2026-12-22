@@ -1,3 +1,5 @@
+import { DigestMismatchError } from '@arkade-os/sdk'
+
 // The manual Refresh button's answer: did the Ark server take the refresh?
 //
 // wallet.settle() resolves only once the round lands (minutes), and its hooks
@@ -52,6 +54,22 @@ export type RefreshOutcome =
   | { kind: 'no-answer'; done: Promise<SettleOutcome> }
 
 type Phase = 'preparing' | 'registration_attempt'
+
+/**
+ * A free settle, built again if the server turned it down because its settings
+ * have moved since the wallet last read them (they are kept a minute,
+ * src/wallet.ts). The refusal has already fetched the new ones and the SDK
+ * leaves the second try to its caller; without it the button would answer with
+ * a configuration error instead of what the server thinks of the refresh.
+ */
+export async function settleRebuilt(settle: () => Promise<string>): Promise<string> {
+  try {
+    return await settle()
+  } catch (err) {
+    if (err instanceof DigestMismatchError) return settle()
+    throw err
+  }
+}
 
 export async function startRefresh(args: {
   tap: IntentTap

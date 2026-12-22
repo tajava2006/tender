@@ -53,6 +53,11 @@ src/
                                baselines — no backfill), own-boarding-input
                                sweep suppression, esplora-confirmed settles
   wallet.ts                  — privateKey → SingleKey → Wallet (in-memory repos)
+                               The Ark server's info is kept 60 s on the
+                               wallet's own provider; a send reads it there
+                               (wallet.arkProvider), never from a second
+                               provider — the digest that lets arkd refuse a
+                               stale one travels with that provider
   destination.ts             — parseDestination: typed / pasted / scanned text
                                (bolt11, noffer, Ark, onchain, lightning:,
                                BIP-21 with ark= / lightning=) → one bare

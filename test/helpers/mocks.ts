@@ -5,6 +5,7 @@
 // drift at the call site rather than silently swallowing it.
 
 import { bech32 } from '@scure/base'
+import { RestOperatorProvider } from '@arkade-os/sdk'
 import type {
   Wallet,
   WalletBalance,
@@ -45,6 +46,8 @@ export interface WalletStubOptions {
 
 export function makeWalletStub(opts: WalletStubOptions = {}): Wallet {
   return {
+    // A Lightning send reads the server's info through it.
+    arkProvider: new RestOperatorProvider('http://arkd.invalid'),
     async getBalance() {
       return opts.balance ?? emptyBalance()
     },
