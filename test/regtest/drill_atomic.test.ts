@@ -138,7 +138,8 @@ describe.skipIf(!ARKD || !ARKSWAPD)('atomic drills (bridge client × arkswapd) o
       exitDelay: d,
     })
     const [txid, vout] = (st.fundingOutpoint as string).split(':')
-    const v = (await new RestIndexerProvider(ARKD!).getVtxos({ scripts: [hex.encode(script.pkScript)], spendableOnly: true })).vtxos[0]!
+    const indexer = new RestIndexerProvider(ARKD!)
+    const v = (await indexer.getVtxos({ scripts: [hex.encode(script.pkScript)], spendableOnly: true })).vtxos[0]!
     const shared: SharedVtxo = { txid: txid!, vout: Number(vout), value: v.value, script }
     const hrp = 'tark'
     const split = computeClaimSplit({
@@ -148,7 +149,7 @@ describe.skipIf(!ARKD || !ARKSWAPD)('atomic drills (bridge client × arkswapd) o
       amount: 21,
       dust: Number(info.dust),
     })
-    await finishClaim(shared, split.outputs, serverUnrollScript(info.checkpointTapscript), st.presigs, bridge, hex.decode(new SqliteAtomicSwapRepository(db).get(r.swapId)!.preimage!), ark)
+    await finishClaim(shared, split.outputs, serverUnrollScript(info.checkpointTapscript), st.presigs, bridge, hex.decode(new SqliteAtomicSwapRepository(db).get(r.swapId)!.preimage!), { ark, indexer })
 
     await waitFor('arkswapd to harvest and settle', async () => {
       const s = await getJson(`/v1/swap/receive/status?swapId=${r.swapId}`)
@@ -212,7 +213,7 @@ describe.skipIf(!ARKD || !ARKSWAPD)('atomic drills (bridge client × arkswapd) o
     })
     const self = await funder.selfScript()
     const inputs: ArkTxInput[] = [{ txid: coin.txid, vout: coin.vout, value: coin.value, tapLeafScript: self.forfeit(), tapTree: self.encode() }]
-    const outpoint = await fundShared(inputs, [{ script: script.pkScript, amount: BigInt(coin.value) }], unroll, funder.identity, funder.ark)
+    const outpoint = await fundShared(inputs, [{ script: script.pkScript, amount: BigInt(coin.value) }], unroll, funder.identity, funder)
     const shared: SharedVtxo = { txid: outpoint.txid, vout: outpoint.vout, value: coin.value, script }
     const peerD = i.boltzScriptDelay !== undefined ? BigInt(i.boltzScriptDelay) : BigInt(i.exitDelay)
     const split = computeClaimSplit({

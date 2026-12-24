@@ -25,6 +25,7 @@ import {
   isTerminal,
   type AtomicSwapState,
   type AtomicPresig,
+  type AtomicSwapRow,
   type SharedVtxo,
   type VhtlcDelays,
 } from './index'
@@ -202,12 +203,6 @@ interface ReceiveStatus {
   vhtlc?: VhtlcDelays
 }
 
-/**
- * Drive one receive swap toward completion: if arkswapd has funded + pre-signed,
- * verify, claim (revealing the preimage), and tell arkswapd to settle. Idempotent
- * and restart-safe — safe to call repeatedly; it acts only when arkswapd is funded
- * and the swap isn't already claimed/settled. Returns true once settled.
- */
 function vaultedCoinProblem(db: Db, txid: string, vout: number, script: string, value: number): string | null {
   const out = vaultedOutput(db, txid, vout)
   if (!out) return `the vault has no copy of ${txid}, the tx that made the coin`
@@ -217,12 +212,75 @@ function vaultedCoinProblem(db: Db, txid: string, vout: number, script: string, 
   return null
 }
 
+/** How long the last offchain attempt may take once the on-chain claim is due. */
+const LAST_OFFCHAIN_TRY_MS = 60_000
+
+/**
+ * Drive one receive swap toward completion: if arkswapd has funded + pre-signed,
+ * verify, claim (revealing the preimage), and tell arkswapd to settle. Idempotent
+ * and restart-safe — safe to call repeatedly; it acts only when arkswapd is funded
+ * and the swap isn't already claimed/settled. Returns true once settled.
+ */
 export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string): Promise<boolean> {
   const repo = new SqliteAtomicSwapRepository(deps.db)
   const swap = repo.get(swapId)
   if (!swap || swap.direction !== SwapDirection.Receive || swap.preimage === undefined) return false
   if (isTerminal(SwapDirection.Receive, swap.state)) return swap.state === 'settled'
+  if (swap.state !== 'funded' || !swap.vhtlc || !swap.fundingOutpoint) return receivePass(deps, repo, swap)
 
+  // Our claim of a VHTLC went out (the preimage with it) and hasn't landed. If
+  // it still hasn't at the last moment an on-chain claim beats T, the claim goes
+  // on chain through the exit engine (R1). That is decided here, from our own row
+  // and clock: arkd and arkswapd are one operator, and whatever they answer — or
+  // don't — must not put it off.
+  const [txid, voutStr] = swap.fundingOutpoint.split(':')
+  const vout = Number(voutStr)
+  const op = findExitOp(deps.db, txid!, vout)
+  if (op) {
+    // swept = our claim is on chain; arkswapd harvests the preimage from it and
+    // settles, and its 'settled' status converges this row from 'claimed'.
+    if (op.state === 'swept') repo.transition(swapId, 'claimed')
+    if (deps.startExit && shouldRetrySwapExit(op, Math.floor(Date.now() / 1000))) {
+      console.warn(`atomic receive ${swapId}: on-chain claim failed (${op.error}) — retrying`)
+      deps.startExit(txid!, vout)
+    }
+    return false
+  }
+  // Without arkd's info the policy falls back to mainnet's, which only starts earlier.
+  const network = await new RestArkProvider(deps.arkServerUrl).getInfo().then((i) => i.network, () => 'bitcoin')
+  const deadline = receiveClaimDeadline(policyFor(0, network), swap.refundLocktime, swap.vhtlc.claimDelaySecs)
+  if (!deps.startExit || Math.floor(Date.now() / 1000) < deadline) return receivePass(deps, repo, swap)
+
+  // One more try offchain first: after a night offline this is an honest server
+  // that never got our claim, or never got it finalized — free to finish there.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const settled = await Promise.race([
+    receivePass(deps, repo, swap).catch((e: unknown) => {
+      console.warn(`atomic receive ${swapId}: the last offchain claim failed (${e instanceof Error ? e.message : e})`)
+      return false
+    }),
+    new Promise<false>((r) => (timer = setTimeout(() => r(false), LAST_OFFCHAIN_TRY_MS))),
+  ])
+  clearTimeout(timer)
+  if (repo.get(swapId)?.state !== 'funded' || findExitOp(deps.db, txid!, vout)) return settled
+  // Past T arkswapd may simply have taken it back, and an unroll would only burn
+  // fees. (Then arkd's word costs nothing: past T the two can take it either way.)
+  const pastT = Math.floor(Date.now() / 1000) >= swap.refundLocktime
+  if (pastT && (await confirmSpent(new RestIndexerProvider(deps.arkServerUrl), txid!, vout))) return false
+  claimOnChain(deps, swap, txid!, vout, 'our claim is still not accepted at the last moment an on-chain claim beats T')
+  return false
+}
+
+/** Hand the VHTLC to the exit engine: unrolled, then swept through our preimage leaf. */
+function claimOnChain(deps: AtomicReceiveDeps, swap: AtomicSwapRow, txid: string, vout: number, why: string): void {
+  console.warn(`atomic receive ${swap.id}: ${why} — claiming on chain`)
+  deps.notify?.('recv-noffer', () => `receive: ${why} — claiming ${swap.amount} sats on chain [hash ${swap.paymentHash.slice(0, 8)}]`)
+  deps.startExit?.(txid, vout)
+}
+
+/** One offchain pass over a receive that isn't terminal, on what arkswapd and arkd say. */
+async function receivePass(deps: AtomicReceiveDeps, repo: SqliteAtomicSwapRepository, swap: AtomicSwapRow): Promise<boolean> {
+  const swapId = swap.id
   const status = await getJson<ReceiveStatus>(`${deps.arkswapdUrl}/v1/swap/receive/status?swapId=${swapId}`)
 
   // arkswapd reached a terminal state while we were down — converge locally so we
@@ -230,22 +288,36 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
   // (our /receive/settle, or arkswapd's harvester racing ahead of this drive) — a
   // successful receive, so return true to fire the receipt. 'refunded': arkswapd
   // gave the payer back (unclaimed past T); nothing to claim, terminalize quietly.
-  if (status.state === 'settled') {
+  //
+  // Not while our own claim is out and unconfirmed (row 'funded'): neither word
+  // says the money reached us. arkswapd reads the preimage from a claim arkd has
+  // merely accepted, and settles — our coin exists only once the claim is
+  // finalized, so stopping here lost the receive (F47). It could also say so with
+  // our claim refused and the preimage taken from it, which would call off the
+  // on-chain claim (R1). So 'settled' keeps us going until the claim has
+  // landed, and 'refunded' is believed only past T, before which arkswapd has no
+  // way to take the coin back.
+  const claiming = swap.state === 'funded'
+  const settled = status.state === 'settled'
+  if (settled && !claiming) {
     advanceReceive(repo, swapId, 'settled')
     // Exactly-once: the isTerminal early-return above means this converge
     // path runs only the pass that first flips the row.
     notifyReceiveSettled(deps, swap)
     return true
   }
-  if (status.state === 'refunded' || status.state === 'refund_wait') {
+  const refunded = status.state === 'refunded' || status.state === 'refund_wait'
+  if (refunded && !(claiming && Math.floor(Date.now() / 1000) < swap.refundLocktime)) {
     advanceReceive(repo, swapId, 'refunded')
     return false
   }
 
   const isVhtlc = status.script === 'vhtlc'
+  // The coin we checked and showed the preimage for, not another one named since.
+  const fundingOutpoint = claiming ? swap.fundingOutpoint : status.fundingOutpoint
   if (
-    status.state !== 'funded' ||
-    !status.fundingOutpoint ||
+    !(status.state === 'funded' || claiming) ||
+    fundingOutpoint === undefined ||
     (isVhtlc ? !status.vhtlc : !status.presigs) ||
     status.boltzPubkey === undefined ||
     status.refundLocktime === undefined
@@ -260,7 +332,7 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
   const d = info.unilateralExitDelay
   const dust = Number(info.dust)
   const a = swap.amount
-  const preimage = hex.decode(swap.preimage)
+  const preimage = hex.decode(swap.preimage!)
   const userXOnly = toXOnly(await deps.identity.xOnlyPublicKey())
   const peerXOnly = toXOnly(hex.decode(status.boltzPubkey))
 
@@ -289,51 +361,23 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
         version: swap.scriptVersion,
       })
 
-  const [txid, voutStr] = status.fundingOutpoint.split(':')
-  if (!txid || voutStr === undefined) throw new Error(`bad funding outpoint ${status.fundingOutpoint}`)
+  const [txid, voutStr] = fundingOutpoint.split(':')
+  if (!txid || voutStr === undefined) throw new Error(`bad funding outpoint ${fundingOutpoint}`)
   const sharedPk = hex.encode(script.pkScript)
 
-  // Our claim was attempted (the preimage may be out) and hasn't landed. Once
-  // the VHTLC is unrolled (R5) or the last moment an on-chain claim still
-  // beats T arrives (R1 — arkd refusing our claim, whatever it says), the claim
-  // goes on chain through the exit engine, and offchain attempts stop.
-  if (isVhtlc && swap.state === 'funded') {
-    const op = findExitOp(deps.db, txid, Number(voutStr))
-    if (op) {
-      // swept = our claim is on chain; arkswapd harvests the preimage from it and
-      // settles, and the 'settled' status above converges this row.
-      if (op.state === 'swept' && canTransition(SwapDirection.Receive, swap.state, 'claimed')) repo.transition(swapId, 'claimed')
-      if (deps.startExit && shouldRetrySwapExit(op, Math.floor(Date.now() / 1000))) {
-        console.warn(`atomic receive ${swapId}: on-chain claim failed (${op.error}) — retrying`)
-        deps.startExit(txid, Number(voutStr))
-      }
-      return false
-    }
-    const { vtxos: any } = await indexer.getVtxos({ outpoints: [{ txid, vout: Number(voutStr) }] })
-    const cur = any.find((x) => x.txid === txid && x.vout === Number(voutStr))
-    const deadline = receiveClaimDeadline(policyFor(Number(d), info.network), status.refundLocktime, status.vhtlc!.claimDelaySecs)
-    const unrolled = !!cur?.isUnrolled
-    if (deps.startExit && (unrolled || Math.floor(Date.now() / 1000) >= deadline)) {
-      const why = unrolled ? 'the VHTLC was unrolled' : 'our claim is still not accepted at the last moment an on-chain claim beats T'
-      console.warn(`atomic receive ${swapId}: ${why} — claiming on chain`)
-      deps.notify?.('recv-noffer', () => `receive: ${why} — claiming ${a} sats on chain [hash ${swap.paymentHash.slice(0, 8)}]`)
-      deps.startExit(txid, Number(voutStr))
-      return false
-    }
-  }
-
-  // A VHTLC is read by outpoint, unfiltered: an unrolled one must still be
-  // seen (and claimed on chain), not reported missing.
-  const { vtxos } = isVhtlc
+  // Read by outpoint, unfiltered, whenever a coin that is no longer spendable
+  // still matters: an unrolled VHTLC is claimed on chain, and one our own claim
+  // already spent may be waiting for its finalize (F47).
+  const { vtxos } = isVhtlc || claiming
     ? await indexer.getVtxos({ outpoints: [{ txid, vout: Number(voutStr) }] })
     : await indexer.getVtxos({ scripts: [sharedPk], spendableOnly: true })
   const v = vtxos.find((x) => x.txid === txid && x.vout === Number(voutStr))
-  if (!v) throw new Error(`shared vtxo ${status.fundingOutpoint} not found`)
+  if (!v) throw new Error(`shared vtxo ${fundingOutpoint} not found`)
   // Read by outpoint, so nothing yet says the coin there is locked to the
   // script we will reveal the preimage to: a claim on any other script fails,
   // with the preimage already handed out.
   if (v.script.toLowerCase() !== sharedPk) {
-    console.warn(`atomic receive ${swapId}: ${status.fundingOutpoint} is not locked to the swap's script (version ${swap.scriptVersion}) — not claiming`)
+    console.warn(`atomic receive ${swapId}: ${fundingOutpoint} is not locked to the swap's script (version ${swap.scriptVersion}) — not claiming`)
     return false
   }
 
@@ -346,7 +390,7 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
   // must be bounded. Failing any, we never claim — no preimage out, the HTLC
   // times out and the payer is refunded. Rechecked each pass: T only gets closer.
   if (isVhtlc && swap.state === 'invoice_issued') {
-    if (v.value < a) throw new Error(`VHTLC ${status.fundingOutpoint} holds ${v.value} < ${a} sats`)
+    if (v.value < a) throw new Error(`VHTLC ${fundingOutpoint} holds ${v.value} < ${a} sats`)
     const problems = checkReceiveBeforeClaim(
       policyFor(Number(d), info.network),
       { refundLocktime: status.refundLocktime, ...status.vhtlc! },
@@ -409,24 +453,25 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
   if (state === 'invoice_issued') {
     // The row alone must rebuild the script later (an on-chain claim needs it).
     repo.setScript(swapId, { refundLocktime: status.refundLocktime, peerPubkey: hex.encode(peerXOnly), vhtlc: isVhtlc ? status.vhtlc : undefined })
-    repo.setFundingOutpoint(swapId, status.fundingOutpoint)
+    repo.setFundingOutpoint(swapId, fundingOutpoint)
     repo.transition(swapId, 'funded')
     state = 'funded'
   }
   if (state === 'funded') {
     if (isVhtlc && v.isUnrolled && deps.startExit) {
-      // R5 before our first claim: the VHTLC was unrolled (the server, or anyone)
-      // — arkd won't co-sign a claim of it. Ours on chain after d_c, before T.
-      console.warn(`atomic receive ${swapId}: the VHTLC was unrolled before our claim — claiming on chain`)
-      deps.startExit(txid, Number(voutStr))
+      // R5: the VHTLC was unrolled (the server, or anyone) — arkd won't co-sign
+      // a claim of it. Ours on chain after d_c, before T.
+      claimOnChain(deps, swap, txid, Number(voutStr), 'the VHTLC was unrolled')
       return false
     }
     if (isVhtlc) {
       // The whole VHTLC is ours: arkswapd funded exactly a (its change left in the funding tx).
-      await claimAlone(shared, [{ script: bridgeAddr.pkScript, amount: BigInt(v.value) }], unroll, deps.identity, preimage, ark)
+      await claimAlone(shared, [{ script: bridgeAddr.pkScript, amount: BigInt(v.value) }], unroll, deps.identity, preimage, { ark, indexer })
     } else {
-      await finishClaim(shared, split.outputs, unroll, status.presigs!, deps.identity, preimage, ark)
+      await finishClaim(shared, split.outputs, unroll, status.presigs!, deps.identity, preimage, { ark, indexer })
     }
+    // Finalized: the coin at our address exists. A claim cut off before that is
+    // finished by the next pass, which rebuilds the same tx (submitAndFinalize).
     repo.transition(swapId, 'claimed')
   }
 
@@ -441,7 +486,7 @@ export async function driveAtomicReceive(deps: AtomicReceiveDeps, swapId: string
   }
 
   // Reveal the preimage to arkswapd so it settles the hold invoice.
-  await postJson(`${deps.arkswapdUrl}/v1/swap/receive/settle`, { swapId, preimage: swap.preimage })
+  if (!settled) await postJson(`${deps.arkswapdUrl}/v1/swap/receive/settle`, { swapId, preimage: swap.preimage })
   repo.transition(swapId, 'settled')
   notifyReceiveSettled(deps, swap)
   if (isVhtlc) {

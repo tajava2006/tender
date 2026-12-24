@@ -10,6 +10,7 @@ import {
 } from '@arkade-os/sdk'
 import { decodeInvoice } from '../lib/bolt11'
 import {
+  acceptedRefund,
   AtomicVtxoScript,
   buildVhtlc,
   checkSendOffer,
@@ -651,11 +652,10 @@ export async function refundAtomicSend(
   const [txid, voutStr] = swap.fundingOutpoint.split(':')
   if (!txid || voutStr === undefined) throw new Error(`bad funding outpoint ${swap.fundingOutpoint}`)
   const vout = Number(voutStr)
-  const { vtxos } = await indexer.getVtxos({ scripts: [hex.encode(script.pkScript)], spendableOnly: true })
+  // Unfiltered: a coin our own refund already spent may still be waiting for its finalize.
+  const { vtxos } = await indexer.getVtxos({ scripts: [hex.encode(script.pkScript)] })
   const coin = vtxos.find((x) => x.txid === txid && x.vout === vout)
-  if (!coin) {
-    throw new Error('shared vtxo not found or already spent — arkswapd may have claimed after all; check the swap status')
-  }
+  if (!coin) throw new Error(`shared vtxo ${swap.fundingOutpoint} not found`)
 
   const ourAddr = ArkAddress.decode(await deps.wallet.getAddress())
   const shared: SharedVtxo = { txid, vout, value: coin.value, script }
@@ -668,7 +668,13 @@ export async function refundAtomicSend(
   // varying ratios (k = the sub-dust part). Same total back to us; only the
   // txid changes. This also self-heals a swap already poisoned by a prior
   // build. maxK is bounded by the regular part staying ≥ dust.
-  const attempts = freshTxidAttempts(ourAddr, coin.value, dust)
+  let attempts = freshTxidAttempts(ourAddr, coin.value, dust)
+  if (coin.isSpent || coin.spentBy) {
+    // An earlier pass got the refund accepted and was cut off: finish that very one (F47).
+    const accepted = acceptedRefund(shared, attempts, unroll, coin)
+    if (!accepted) throw new Error('shared vtxo already spent — arkswapd may have claimed after all; check the swap status')
+    attempts = [accepted]
+  }
 
   const registered = async (): Promise<boolean> => {
     for (let i = 0; i < 8; i++) {
@@ -686,7 +692,7 @@ export async function refundAtomicSend(
   for (const outputs of attempts) {
     let attemptTxid: string
     try {
-      attemptTxid = await refundSpend(shared, outputs, unroll, deps.wallet.identity, ark)
+      attemptTxid = await refundSpend(shared, outputs, unroll, deps.wallet.identity, { ark, indexer })
     } catch (e) {
       if (isBlocktimeLocked(e)) throw new RefundNotYetError(e instanceof Error ? e.message : String(e))
       throw e

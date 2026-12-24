@@ -341,13 +341,13 @@ export class SendService {
     preimage: string,
   ): Promise<string> {
     if (sha256Hex(preimage) !== swap.paymentHash) throw new Error(`send ${swap.id}: LND preimage does not hash to the payment hash`)
-    const { identity, ark } = this.d.signer
+    const { signer } = this.d
     if (!isVhtlcScript(shared.script) && !presig) throw new Error(`send ${swap.id}: 4-leaf claim without the funder's presig`)
     let claimTxid: string
     try {
       claimTxid = isVhtlcScript(shared.script)
-        ? await claimAlone(shared, outputs, unroll, identity, hex.decode(preimage), ark)
-        : await finishClaim(shared, outputs, unroll, presig!, identity, hex.decode(preimage), ark)
+        ? await claimAlone(shared, outputs, unroll, signer.identity, hex.decode(preimage), signer)
+        : await finishClaim(shared, outputs, unroll, presig!, signer.identity, hex.decode(preimage), signer)
     } catch (e) {
       // Paid but not yet claimed (arkd down, F6): the row stays ln_inflight and
       // resolveInflight retries with the preimage LND keeps.
@@ -443,7 +443,7 @@ export class SendService {
       if (total !== funding.value) throw badRequest(`cancel outputs sum ${total} != shared value ${funding.value}`)
 
       const shared: SharedVtxo = { txid: txid!, vout, value: funding.value, script: ctx.script }
-      const cancelTxid = await finishCancel(shared, outs, ctx.unroll, args.presigs as AtomicPresig, this.d.signer.identity, this.d.signer.ark)
+      const cancelTxid = await finishCancel(shared, outs, ctx.unroll, args.presigs as AtomicPresig, this.d.signer.identity, this.d.signer)
       this.d.store.transition(swapId, fresh.state, 'cancelled')
       this.d.emit(swapId, 'cancelled')
       this.d.log.info(`send ${swapId}: cooperatively cancelled (arkTx ${cancelTxid}) — ${funding.value} sats back to the funder`)

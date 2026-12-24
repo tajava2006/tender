@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { hex } from '@scure/base'
-import { DefaultVtxo, getAllNormalizedVtxos, type ArkTxInput } from '@arkade-os/sdk'
+import { DefaultVtxo, getAllNormalizedVtxos, type ArkTxInput, type VirtualCoin } from '@arkade-os/sdk'
 import {
+  acceptedRefund,
   AtomicVtxoScript,
   buildVhtlc,
   computeClaimSplit,
@@ -326,7 +327,7 @@ export class ReceiveService {
                 ...(total > swap.amount ? [{ script: (await signer.receiveAddress(delay)).pkScript, amount: BigInt(total - swap.amount) }] : []),
               ]
             : [{ script: script.pkScript, amount: BigInt(total) }]
-          const op = await fundShared(inputs, outputs, unroll, signer.identity, signer.ark)
+          const op = await fundShared(inputs, outputs, unroll, signer.identity, signer)
           return { outpoint: op, value: swap.vhtlc ? swap.amount : total }
         }))
       } catch (e) {
@@ -423,12 +424,11 @@ export class ReceiveService {
     })
   }
 
-  /** spentBy of the shared vtxo, or undefined while unspent (arkd serves "" for unspent). */
-  private async sharedSpentBy(swap: SwapRow): Promise<string | undefined> {
+  /** The shared vtxo as arkd's indexer has it, spent or not. */
+  private async sharedCoin(swap: SwapRow): Promise<VirtualCoin | undefined> {
     const [txid, vout] = swap.fundingOutpoint!.split(':')
     const { vtxos } = await this.d.signer.indexer.getVtxos({ outpoints: [{ txid: txid!, vout: Number(vout) }] })
-    const spentBy = vtxos.find((v) => v.txid === txid && v.vout === Number(vout))?.spentBy
-    return spentBy ? spentBy : undefined
+    return vtxos.find((v) => v.txid === txid && v.vout === Number(vout))
   }
 
   /**
@@ -447,9 +447,16 @@ export class ReceiveService {
     try {
       const swap = this.d.store.get(swapId)
       if (!swap || swap.direction !== 'receive' || swap.state !== 'funded') return
-      const spentBy = await this.sharedSpentBy(swap)
-      if (spentBy) return await this.harvest(swap, spentBy)
-      if (mtp !== undefined && mtp > swap.refundLocktime) await this.refund(swap)
+      const coin = await this.sharedCoin(swap)
+      if (!coin) return
+      if (coin.spentBy) {
+        // The user's claim — unless it was a refund of ours, cut off before it was
+        // finalized or written down: no preimage in that one, and it has to be
+        // finished (F47).
+        if (!(await this.refund(swap, coin))) await this.harvest(swap, coin.spentBy)
+      } else if (mtp !== undefined && mtp > swap.refundLocktime) {
+        await this.refund(swap, coin)
+      }
     } finally {
       release()
     }
@@ -475,8 +482,11 @@ export class ReceiveService {
    * registration: only the indexer dropping the shared outpoint proves the
    * spend landed. An ACK that never registers means a poisoned txid, so the
    * next attempt re-mints one by splitting the same total differently.
+   *
+   * A `coin` already spent is only ever finished: the refund that spent it is
+   * sent again as it was. False when the spend isn't a refund of ours.
    */
-  private async refund(swap: SwapRow): Promise<void> {
+  private async refund(swap: SwapRow, coin: VirtualCoin): Promise<boolean> {
     const { signer, store } = this.d
     const info = await signer.getInfo()
     const server = await signer.serverXOnly()
@@ -487,18 +497,25 @@ export class ReceiveService {
       (await getAllNormalizedVtxos(signer.indexer, [hex.encode(script.pkScript)], { spendableOnly: true })).some(
         (v) => v.txid === txid && v.vout === vout,
       )
-    if (!(await unspent())) return // claimed (or swept) since the check — the next pass harvests
     const shared: SharedVtxo = { txid: txid!, vout, value: swap.fundingValue!, script }
     const ours = await signer.receiveAddress(swap.selfDelay!)
     const unroll = await signer.serverUnroll()
+    let attempts = freshTxidAttempts(ours, shared.value, Number(info.dust))
+    if (coin.spentBy) {
+      const accepted = acceptedRefund(shared, attempts, unroll, coin)
+      if (!accepted) return false
+      attempts = [accepted]
+    } else if (!(await unspent())) {
+      return false // claimed (or swept) since the check — the next pass harvests
+    }
 
     let refunded = ''
-    for (const outputs of freshTxidAttempts(ours, shared.value, Number(info.dust))) {
+    for (const outputs of attempts) {
       let attempt: string
       try {
-        attempt = await refundSpend(shared, outputs, unroll, signer.identity, signer.ark)
+        attempt = await refundSpend(shared, outputs, unroll, signer.identity, signer)
       } catch (e) {
-        if (isBlocktimeLocked(e)) return // arkd's clock not past T yet — retry next pass, txid not burned
+        if (isBlocktimeLocked(e)) return true // arkd's clock not past T yet — retry next pass, txid not burned
         throw e
       }
       let landed = false
@@ -521,6 +538,7 @@ export class ReceiveService {
     this.d.emit(swap.id, 'refund_wait')
     this.d.log.info(`receive ${swap.id}: T passed unclaimed, refunded ${shared.value} sats (arkTx ${refunded})`)
     await this.cancelHeld(swap.id)
+    return true
   }
 
   /**

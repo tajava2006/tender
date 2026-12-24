@@ -150,7 +150,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('S1 on regtest: the funder unro
       ],
       await funder.serverUnroll(),
       funder.identity,
-      funder.ark,
+      funder,
     )
     const shared: SharedVtxo = { txid: op.txid, vout: op.vout, value: V, script }
 

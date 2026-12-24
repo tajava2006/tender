@@ -96,6 +96,25 @@ describe('presign + verify-before-act', () => {
     expect(() => verifyPresig(shared, outputs, unroll, notFunder, fXOnly)).toThrow(/does not verify/)
   })
 
+  test('rejects a signature under the funder key that is not a signature of this tx', async () => {
+    const good = await presignClaim(shared, outputs, unroll, F)
+    const other = await presignClaim({ ...shared, txid: 'cd'.repeat(32) }, outputs, unroll, F)
+    const sigsOf = (b64: string) => decodePsbt(b64).getInput(0).tapScriptSig!
+    const withSigs = (b64: string, sigs: ReturnType<typeof sigsOf>) => {
+      const tx = decodePsbt(b64)
+      tx.updateInput(0, { tapScriptSig: undefined })
+      tx.updateInput(0, { tapScriptSig: sigs })
+      return encodePsbt(tx)
+    }
+    const flipped = (b64: string) => withSigs(b64, sigsOf(b64).map(([k, sig]) => [k, sig.map((b, i) => (i === 40 ? b ^ 1 : b))]))
+    for (const part of ['arkTx', 'checkpoint'] as const) {
+      const wrong = new RegExp(`F ${part} presig does not verify`)
+      expect(() => verifyPresig(shared, outputs, unroll, { ...good, [part]: flipped(good[part]) }, fXOnly)).toThrow(wrong)
+      // a real signature of the funder's, over another coin's tx
+      expect(() => verifyPresig(shared, outputs, unroll, { ...good, [part]: withSigs(good[part], sigsOf(other[part])) }, fXOnly)).toThrow(wrong)
+    }
+  })
+
   test('rejects when the claimer rebuilds a DIFFERENT split (F signed another tx)', async () => {
     const presig = await presignClaim(shared, outputs, unroll, F)
     // C tries to verify against tampered outputs (e.g. a larger a to itself).
