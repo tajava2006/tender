@@ -48,7 +48,9 @@ export class HttpArkd extends FakeArkd {
   readonly calls: string[] = []
   /** coin lookups so far */
   indexerReads = 0
-  private readonly expiresAt = Math.floor(Date.now() / 1000) + 60 * 86_400
+  expiresAt = Math.floor(Date.now() / 1000) + 60 * 86_400
+  /** arkd's settings, as a client's X-Digest names them; another one is refused */
+  digest = 'd'
 
   constructor(
     key: SingleKey,
@@ -66,7 +68,7 @@ export class HttpArkd extends FakeArkd {
 
   get info() {
     return {
-      digest: 'd',
+      digest: this.digest,
       signerPubkey: '02' + hex.encode(this.serverXOnly),
       forfeitPubkey: '02' + hex.encode(this.serverXOnly),
       forfeitAddress: 'bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080',
@@ -107,6 +109,15 @@ export class HttpArkd extends FakeArkd {
       const coin = this.coins.find((c) => c.txid === hex.encode(at.txid!) && c.vout === at.index)
       if (coin) Object.assign(coin, { spentBy: cp.id, arkTxid })
     }
+  }
+
+  private spentByAnother(arkTxB64: string, checkpointsB64: string[]): boolean {
+    const arkTxid = Transaction.fromPSBT(base64.decode(arkTxB64)).id
+    return checkpointsB64.some((b64) => {
+      const at = Transaction.fromPSBT(base64.decode(b64)).getInput(0)
+      const coin = this.coins.find((c) => c.txid === hex.encode(at.txid!) && c.vout === at.index)
+      return coin !== undefined && coin.spentBy !== '' && coin.arkTxid !== arkTxid
+    })
   }
 
   private create(arkTxid: string): void {
@@ -152,6 +163,8 @@ export class HttpArkd extends FakeArkd {
           return json(this.info)
         case '/v1/tx/submit': {
           this.calls.push('submit')
+          if ((new Headers(init?.headers).get('x-digest') ?? this.digest) !== this.digest) throw new ArkdError(48, 'DIGEST_MISMATCH', 'invalid digest header')
+          if (this.spentByAnother(body.signedArkTx, body.checkpointTxs)) throw new ArkdError(6, 'VTXO_ALREADY_SPENT', 'vtxo already spent')
           const lost = this.loseSubmitReplies > 0
           try {
             const res = await this.ark.submitTx(body.signedArkTx, body.checkpointTxs)

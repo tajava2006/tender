@@ -285,11 +285,11 @@ point only adds its own bookkeeping.
    reads `claimed` (F4) and the vault row's release — finishes behind the
    reply, with the swap kept from the reconciler until it does. From a phone
    every request before the reply is a round trip through the operator's
-   tunnel, so the path keeps them few: the server params (kept a minute by
-   the wallet's provider, `src/wallet.ts`), the offer and our coins are read
-   together, the hand-off to arkswapd leaves beside the funding's finalize
-   (SEND_DESIGN §6c), and the vault capture of the swap output runs behind
-   both.
+   tunnel, so the path keeps them few: the server params are kept by the
+   wallet's provider (`src/wallet.ts`), the offer is computed from arkswapd's
+   known terms and the funding goes out in the request that opens the swap, the
+   hand-off to arkswapd leaves beside the funding's finalize (SEND_DESIGN §6c),
+   and the vault capture of the swap output runs behind both.
 5. On success: `fees_paid_msat = paidMsat − invoiceMsat`, `amount_msat`
    stays the nominal, and `connections.spent_msat` gains `paidMsat` in the
    same sqlite transaction (`settleOutgoing`, `src/ln_ledger.ts`). On an

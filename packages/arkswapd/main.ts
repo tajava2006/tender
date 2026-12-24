@@ -92,7 +92,7 @@ const floatLock = new FloatLock()
 const receive = new ReceiveService({ store, signer, lnd: lightning, knobs: config.swap, log, locks, emit, floatLock })
 const info = async () => {
   try {
-    return { network: config.network, arkSignerPubkey: (await signer.getInfo()).signerPubkey }
+    return { network: config.network, arkSignerPubkey: (await signer.getInfo()).signerPubkey, send: await send.terms() }
   } catch (e) {
     throw new HttpError(503, `arkd unreachable: ${(e as Error).message}`)
   }

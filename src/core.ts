@@ -34,6 +34,7 @@ import { sweepInterruptedPaidRefreshes } from './paid_refreshes'
 import { makeBoardingEsplora, reconcileBoardingHistory } from './boarding_history'
 import { autoRefreshPass } from './auto_refresh'
 import { resumeAtomicSends } from './atomic/send'
+import { watchSendTerms, type SendTermsWatch } from './atomic/open'
 import { startPushWs, derivePushWsUrl, type PushWs } from './atomic/push_ws'
 import { normalizeRelayUrl, startOutboxWatcher } from './nostr/outbox'
 import { BridgePool } from './nostr/pool'
@@ -386,8 +387,10 @@ export async function createBridge(p: Platform): Promise<Bridge> {
       // server (src/server_config.ts). None → Ark-only: NWC LN methods refuse
       // rather than reach anything else.
       let lightning: LightningRails | undefined
+      let sendTerms: SendTermsWatch | undefined
       if (server.arkswapdUrl) {
-        lightning = { arkswapdUrl: server.arkswapdUrl }
+        sendTerms = watchSendTerms(server.arkswapdUrl)
+        lightning = { arkswapdUrl: server.arkswapdUrl, terms: sendTerms.current }
         console.log(`  lightning      arkswapd ${server.arkswapdUrl}`)
       } else {
         console.log('  lightning      not configured — Ark-only')
@@ -564,7 +567,10 @@ export async function createBridge(p: Platform): Promise<Bridge> {
           db,
           onPoke: reconcileReceives,
           // Always open with a ping every 30 s: arkswapd's reachability.
-          onState: (up) => infra.observe('lightning', up),
+          onState: (up) => {
+            infra.observe('lightning', up)
+            sendTerms?.onState(up)
+          },
           log: (msg) => console.log(msg),
         })
       }

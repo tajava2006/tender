@@ -6,19 +6,19 @@ import {
   buildVhtlc,
   claimAlone,
   computeClaimSplit,
+  decodePsbt,
   finishCancel,
   finishClaim,
   isVhtlcScript,
   policyFor,
   presignCancel,
   receivePreimageHorizon,
-  sendFeeSats,
-  sendTimeouts,
-  SwapDirection,
-  usesVhtlc,
+  SCRIPT_VERSION,
+  sendOffer,
   verifyPresig,
   type AtomicOutput,
   type AtomicPresig,
+  type SendTerms,
   type SharedVtxo,
   type SwapScript,
 } from 'arkswap-core'
@@ -29,9 +29,9 @@ import { LndError, type LndClient } from '../lnd/client.ts'
 import type { Logger } from '../log.ts'
 import { sameInvoice } from '../lnd/internal.ts'
 import { maxCltvBlocks, sendWindowSecs } from '../send_window.ts'
-import { DuplicatePaymentHash, type SwapRow, type SwapStore } from '../store.ts'
+import { DuplicatePaymentHash, type NewSwap, type SwapRow, type SwapStore } from '../store.ts'
 import type { ServerSendState } from '../state.ts'
-import { badRequest, HttpError, requireScriptVersion, validateArgs, xOnlyHex, type SwapLocks } from './http_error.ts'
+import { badRequest, HttpError, NotSubmitted, requireScriptVersion, validateArgs, xOnlyHex, type SwapLocks } from './http_error.ts'
 
 // Atomic SEND (ARK → LN), any amount (D11), server side. We are the CLAIMER
 // and commit no capital: the user funds the swap script, we verify, pay the
@@ -68,6 +68,22 @@ export const routingFeeLimitSat = (amountSat: number): number => Math.max(Math.c
  */
 const FUNDING_WAIT_MS = 5_000
 const MAX_FUNDING_WAITERS = 32
+
+/**
+ * How far the T of an /send/open may be from ours. It is the wallet's word for
+ * when it built the tx, on our clock (SendTerms.nowSecs), so this also bounds how
+ * late a request held up on its way is still submitted: well inside the ten
+ * minutes after which the wallet writes the tx off (src/submits.ts).
+ */
+const OPEN_SLACK_SECS = 120
+
+/** The same /send/open again, after its answer got lost: the row it wrote, term for term. */
+const isSameSend = (row: SwapRow, s: NewSwap): boolean =>
+  row.id === s.id &&
+  row.userPubkey === s.userPubkey &&
+  row.refundLocktime === s.refundLocktime &&
+  row.feeSats === s.feeSats &&
+  JSON.stringify(row.vhtlc) === JSON.stringify(s.vhtlc ?? null)
 
 const CANCELLABLE: readonly ServerSendState[] = ['init', 'funded', 'ln_inflight', 'failed', 'refund_wait']
 
@@ -116,6 +132,24 @@ export class SendService {
     }
   }
 
+  /** The invoice as LND reads it, beside what arkd says our scripts depend on. */
+  private async price(invoice: string) {
+    const decoded = await this.d.lnd.decodeInvoice(invoice).catch((e: Error) => {
+      if (e instanceof LndError && e.unreachable) throw e
+      throw badRequest(`invalid invoice: ${e.message}`)
+    })
+    const amount = decoded.valueSat
+    const info = await this.d.signer.getInfo()
+    if (amount <= 0) throw badRequest(`amount ${amount} must be positive`)
+    return { decoded, amount, info, dust: Number(info.dust), policy: policyFor(Number(info.unilateralExitDelay), info.network) }
+  }
+
+  /** What `amount` gets on a window of `windowSecs` from `nowSecs`. */
+  private offer(policy: ReturnType<typeof policyFor>, a: { amount: number; dust: number; windowSecs: number; nowSecs: number }) {
+    const { sendFeePercent: feePercent, payMarginSecs, blockTimeSecs } = this.d.knobs
+    return sendOffer(policy, { ...a, feePercent, payMarginSecs, blockTimeSecs })
+  }
+
   async init(body: unknown) {
     const args = validateArgs(body, [
       { name: 'invoice', type: 'string' },
@@ -127,19 +161,10 @@ export class SendService {
     const userPubkey = xOnlyHex('userPubkey', args.userPubkey)
     const { signer, store, knobs } = this.d
 
-    const decoded = await this.d.lnd.decodeInvoice(invoice).catch((e: Error) => {
-      if (e instanceof LndError && e.unreachable) throw e
-      throw badRequest(`invalid invoice: ${e.message}`)
-    })
-    const a = decoded.valueSat
-    const info = await signer.getInfo()
-    const dust = Number(info.dust)
-    if (a <= 0) throw badRequest(`amount ${a} must be positive`)
+    const { decoded, amount: a, info, dust, policy } = await this.price(invoice)
 
     // Idempotent init (F17): an unfunded init for this invoice with T still well
     // ahead is handed back as-is, so a client that failed before funding can retry.
-    const feeSats = sendFeeSats(a, knobs.sendFeePercent)
-    const policy = policyFor(Number(info.unilateralExitDelay), info.network)
     let swap = store.getByPaymentHash(decoded.paymentHash, 'send')
     if (swap) {
       if (!(swap.state === 'init' && swap.refundLocktime > nowSecs() + knobs.payMarginSecs && swap.scriptVersion === scriptVersion)) {
@@ -166,32 +191,17 @@ export class SendService {
         : sendWindowSecs(await this.routeCltvDelta(decoded, a), this.windowCfg)
       if (internal) this.d.log.debug(`send ${id}: pays our own receive ${own.id} — T sized to ${window}s past its preimage horizon`)
       else if (window < knobs.sendWindowSecs) this.d.log.debug(`send ${id}: T sized to ${window}s from the measured route`)
-      const now = nowSecs()
-      const t = usesVhtlc(SwapDirection.Send, a, feeSats, dust)
-        ? sendTimeouts(policy, {
-            nowSecs: now,
-            windowSecs: window,
-            payMarginSecs: knobs.payMarginSecs,
-            blockTimeSecs: knobs.blockTimeSecs,
-          })
-        : undefined
       try {
         swap = store.create({
           id,
           direction: 'send',
           paymentHash: decoded.paymentHash,
           amount: a,
-          refundLocktime: now + window,
+          ...this.offer(policy, { amount: a, dust, windowSecs: window, nowSecs: nowSecs() }),
           userPubkey,
-          feeSats,
           selfDelay: info.unilateralExitDelay,
           invoice,
           scriptVersion,
-          vhtlc: t && {
-            claimDelaySecs: t.claimDelaySecs,
-            refundDelaySecs: t.refundDelaySecs,
-            refundNoReceiverDelaySecs: t.refundNoReceiverDelaySecs,
-          },
         })
       } catch (e) {
         if (e instanceof DuplicatePaymentHash) throw badRequest(`invoice already has an atomic swap in progress: ${e.message}`)
@@ -220,8 +230,98 @@ export class SendService {
     }
   }
 
+  /**
+   * init and the funding's submit in one request: the wallet works our offer out
+   * for itself (SendTerms) and hands over the funding tx. We pass it on to arkd,
+   * and arkd's answer back unread. A submit arkd has taken can't be undone, so
+   * every reason to refuse is looked for first; until then the error is
+   * NotSubmitted. The checkpoints come without the funder's signature, which goes
+   * to arkd alone, with the finalize (F46).
+   */
+  async open(body: unknown): Promise<{ status: number; text: string }> {
+    const tx = await this.checkOpen(body).catch((e: Error) => {
+      throw new NotSubmitted(e)
+    })
+    return this.d.signer.submitFor(tx).catch((e: Error) => {
+      throw new HttpError(502, `arkd gave no answer (${e.message}) — it may have taken the tx`)
+    })
+  }
+
+  private async checkOpen(body: unknown): Promise<{ arkTx: string; checkpoints: string[]; digest: string }> {
+    const args = validateArgs(body, [
+      { name: 'swapId', type: 'string' },
+      { name: 'invoice', type: 'string' },
+      { name: 'userPubkey', type: 'string' },
+      { name: 'scriptVersion', type: 'number', optional: true },
+      { name: 'refundLocktime', type: 'number' },
+      { name: 'feeSats', type: 'number' },
+      { name: 'arkTx', type: 'string' },
+      { name: 'checkpoints', type: 'object' },
+      { name: 'digest', type: 'string' },
+    ])
+    const { swapId: id, invoice, refundLocktime, arkTx, digest } = args as Record<string, string> & { refundLocktime: number }
+    const checkpoints = args.checkpoints as string[]
+    if (!/^[0-9a-f]{32}$/.test(id!)) throw badRequest('invalid parameter: swapId')
+    if (!Number.isInteger(refundLocktime)) throw badRequest('invalid parameter: refundLocktime')
+    if (!Array.isArray(checkpoints) || !checkpoints.every((c) => typeof c === 'string')) throw badRequest('invalid parameter: checkpoints')
+    if (!/^[\x21-\x7e]{1,128}$/.test(digest!)) throw badRequest('invalid parameter: digest') // a header on our request
+    const { store, knobs } = this.d
+
+    const { decoded, amount, info, dust, policy } = await this.price(invoice!)
+    const swap: NewSwap = {
+      id: id!,
+      direction: 'send',
+      paymentHash: decoded.paymentHash,
+      amount,
+      ...this.offer(policy, { amount, dust, windowSecs: knobs.sendWindowSecs, nowSecs: refundLocktime - knobs.sendWindowSecs }),
+      userPubkey: xOnlyHex('userPubkey', args.userPubkey),
+      selfDelay: info.unilateralExitDelay,
+      invoice: invoice!,
+      scriptVersion: requireScriptVersion(args.scriptVersion),
+    }
+    if (args.feeSats !== swap.feeSats) throw badRequest(`the fee is ${swap.feeSats} sats now, not ${args.feeSats}`)
+
+    // Keys, delays, version: a wallet that reckoned with anything else than we do
+    // pays another script.
+    const ctx = await this.context(swap)
+    const shared = decodePsbt(arkTx!).getOutput(0)
+    if (!shared.script || hex.encode(shared.script) !== hex.encode(ctx.script.pkScript)) throw badRequest("the funding doesn't pay this swap's script on our terms")
+    const value = Number(shared.amount)
+    if (value < amount + swap.feeSats!) throw badRequest(`funding ${value} < amount ${amount} + fee ${swap.feeSats}`)
+    ctx.claimOutputs(value) // throws on a 4-leaf value that can't be split
+
+    // Nothing below waits, so what it finds still holds when the row is written.
+    const off = refundLocktime - (nowSecs() + knobs.sendWindowSecs)
+    if (Math.abs(off) > OPEN_SLACK_SECS) throw badRequest(`T is ${off}s off ours: late on its way, or on another clock`)
+    if (sameInvoice(store.getByPaymentHash(swap.paymentHash, 'receive')?.invoice, invoice)) {
+      throw badRequest('one of our own invoices: its T comes from /send/init')
+    }
+    const there = store.getByPaymentHash(swap.paymentHash, 'send')
+    if (there && !(there.state === 'init' && isSameSend(there, swap))) throw badRequest(`invoice already has an atomic swap in progress (${there.state})`)
+    // Written before arkd has the tx: whoever lost our answer can still cancel.
+    if (!there) {
+      store.create(swap)
+      this.d.emit(swap.id, 'init')
+    }
+    return { arkTx: arkTx!, checkpoints, digest: digest! }
+  }
+
+  /** What a wallet needs to open a send without asking first. */
+  async terms(): Promise<SendTerms> {
+    const k = this.d.knobs
+    return {
+      pubkey: hex.encode(await this.d.signer.xOnlyPublicKey()),
+      scriptVersion: SCRIPT_VERSION,
+      feePercent: k.sendFeePercent,
+      windowSecs: k.sendWindowSecs,
+      payMarginSecs: k.payMarginSecs,
+      blockTimeSecs: k.blockTimeSecs,
+      nowSecs: nowSecs(),
+    }
+  }
+
   /** Everything a send's script and split depend on, rebuilt from the row alone. */
-  private async context(swap: SwapRow) {
+  private async context(swap: SwapRow | NewSwap) {
     const { signer } = this.d
     const info = await signer.getInfo()
     const server = await signer.serverXOnly()
@@ -264,7 +364,7 @@ export class SendService {
             fundingValue,
             amount: swap.amount,
             dust: Number(info.dust),
-            feeSats: swap.feeSats,
+            feeSats: swap.feeSats ?? 0,
           }).outputs
     return { info, user, script, claimOutputs, unroll: await signer.serverUnroll() }
   }
@@ -327,7 +427,9 @@ export class SendService {
       this.d.emit(swapId, 'refund_wait')
       throw badRequest(`too close to T (${remaining}s of margin) — not paying; user refunds after T`)
     }
-    const cltvLimit = Math.max(1, Math.floor(remaining / knobs.blockTimeSecs))
+    // Never past what the script's delays were sized for (S1): the T of an
+    // /send/open may be a little further out than our window.
+    const cltvLimit = Math.max(1, Math.min(maxCltvBlocks(this.windowCfg), Math.floor(remaining / knobs.blockTimeSecs)))
 
     store.transition(swapId, 'funded', 'ln_inflight')
     this.d.emit(swapId, 'ln_inflight')

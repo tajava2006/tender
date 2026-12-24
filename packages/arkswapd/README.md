@@ -60,7 +60,8 @@ window). The operator API (below) is a separate listener on the container's
 127.0.0.1, never reachable through the API port.
 
 Any origin may call it: every response carries `Access-Control-Allow-Origin: *`,
-and `OPTIONS` answers the preflight a JSON POST needs (cached 2 h). A wallet in
+and `OPTIONS` answers the preflight a JSON POST needs (cached 2 h; the bridge
+names no content type and so needs none — nobody here looks at it). A wallet in
 a browser page, or the bridge's Android worker, is a cross-origin caller, and
 with no cookies or other ambient credentials a wildcard exposes nothing curl
 couldn't get. A reverse proxy in front must pass these headers through, not add
@@ -72,6 +73,12 @@ A wallet pairs on it — the bridge's `/setup` refuses an arkswapd whose key
 isn't its Ark server's, since a swap funded on another Ark server is invisible
 here and waits for its refund.
 
+It also serves `send`: our Ark key, script version, fee percent, send window,
+pay margin, block time, and our clock (`nowSecs`). With those a wallet computes
+the offer `/send/init` would give (`sendOffer` in arkswap-core, which both ends
+run) and can open a send with `/send/open`. They change only with a restart, and
+a restart drops the push channel, which is how a wallet knows to read them again.
+
 ## Send API (ARK → LN)
 
 The request and response shapes are the Boltz fork's. Errors come back as
@@ -82,7 +89,8 @@ refused with "update the wallet" before anything is minted or funded.
 
 | endpoint | does |
 |---|---|
-| `POST /v1/swap/send/init` `{invoice, userPubkey, scriptVersion}` | `{swapId, boltzPubkey, refundLocktime, exitDelay, boltzScriptDelay, feeSats, dust, vtxoMin, script, scriptVersion, vhtlc?}`. `script` is `vhtlc` (dust+) or `4leaf`; a VHTLC comes with its three CSV delays. T is sized from a route measurement, capped by `sendWindowSecs` — except for one of our own receive invoices (below). Calling it again for an unfunded invoice returns the same swap. An own invoice that is no longer payable (paid, being paid, expired) is refused here, before anything is funded |
+| `POST /v1/swap/send/init` `{invoice, userPubkey, scriptVersion}` | `{swapId, boltzPubkey, refundLocktime, exitDelay, boltzScriptDelay, feeSats, dust, vtxoMin, script, scriptVersion, vhtlc?}`. `script` is `vhtlc` (dust+) or `atomic4`; a VHTLC comes with its three CSV delays. T is sized from a route measurement, capped by `sendWindowSecs` — except for one of our own receive invoices (below). Calling it again for an unfunded invoice returns the same swap. An own invoice that is no longer payable (paid, being paid, expired) is refused here, before anything is funded |
+| `POST …/send/open` `{swapId, invoice, userPubkey, scriptVersion, refundLocktime, feeSats, arkTx, checkpoints, digest}` | `init` and the funding's submit in one request. The wallet picks the id (32 hex), T and the fee, and hands over the signed ark tx with **unsigned** checkpoints. Everything that could speak against the swap is checked first; then the row is written, the tx goes to arkd under the wallet's `X-Digest`, and arkd's answer comes back as it is, status and body. An error with `refused: true` says nothing went to arkd. One without it (502: arkd gave no answer) leaves that open. The same request again is the same swap |
 | `POST …/send/fund` `{swapId, presigs?, fundingOutpoint?}` | Finds the funding through arkd's indexer — for up to 5 s, since the wallet calls this while its finalize is still on the way (at most 32 requests wait at once; past that it looks once) — verifies it (and the presigs — a VHTLC has none), pays, then claims. Returns `{status:'claimed', preimage, claimTxid}` or `{status:'failed', error}` |
 | `POST …/send/cancel` `{swapId, fundingOutpoint, outputs, signOnly: true}` | Our two signatures on the funder's unwind, only when the cancel gate says the payment is dead: `{status:'cancelled', cosig}`. The funder submits it. The swap is closed before they are returned, and asking again returns them again. Otherwise `{status:'refused', error}`. A wallet from before `signOnly` sends `presigs` instead, and we submit: `{status:'cancelled', cancelTxid}` |
 | `GET …/send/status?swapId=` | `{state, preimage?}` |
@@ -102,6 +110,14 @@ Where this differs from the fork:
   then went out with nothing left to claim.
 - **Fee and exit delay are frozen at init.** The presigned split is rebuilt
   from the stored row, not from current config or arkd info.
+- **`open` is a shortcut, not a second protocol.** It refuses where `init` would
+  do something cleverer, and the wallet then calls `init`: a T more than two
+  minutes off ours, another fee, another script (keys, delays, version), an own
+  receive invoice. T is looked at last, right before the submit, so a request
+  that sat somewhere for minutes is never submitted after the wallet gave up on
+  it. Nothing is paid here: that is `fund`, with all of its checks. To switch it
+  off, answer 404 for the path in the reverse proxy; put it under the same rate
+  limit as `init`.
 
 ## Receive API (LN → ARK)
 

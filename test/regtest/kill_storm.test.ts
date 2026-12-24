@@ -418,7 +418,9 @@ describe.skipIf(!ARKSWAPD_URL)('kill storm: SIGKILL the bridge mid-swap, restart
 
       const all = rows()
       expect(all.filter((r) => r.state === 'pending')).toEqual([])
-      await waitFor('every submit finished', () => openSubmit() === undefined || undefined)
+      // One arkd dropped halfway (killed while it was signing) is forgotten only
+      // after recoverSubmits' ten minutes. Nothing waits for it, its coins are free.
+      await waitFor('every submit finished', () => openSubmit() === undefined || undefined, 12 * 60_000)
       // A failed pay must stay unpaid on Lightning: nothing paid after the row gave up.
       for (const r of all.filter((x) => x.type === 'outgoing' && x.state !== 'settled')) {
         expect(invoiceState(r.payment_hash)).not.toBe('SETTLED')

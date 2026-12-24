@@ -37,10 +37,11 @@ import {
   type SwapScript,
   type VhtlcDelays,
 } from './index'
-import { maxSendFeeSats, SCRIPT_VERSION } from 'arkswap-core'
-import { warmPaymentPreflights } from '../preflight'
-import { hasOpenSubmitTo, journaledServer, onFinalizing } from '../submits'
+import { maxSendFeeSats, SCRIPT_VERSION, type SendTerms } from 'arkswap-core'
+import { warmPreflights } from '../preflight'
+import { hasOpenSubmitTo, journaledServer, onFinalizing, submitVia, wasSubmittedTo } from '../submits'
 import { HttpStatusError, postJson } from './http'
+import { openOurselves, openVia } from './open'
 import { confirmSpent as confirmClaimSpent, hrp, timelockType, toXOnly } from 'arkswap-core'
 import { captureVtxo, expirySec, vtxoStatus } from '../exit/proof_sync'
 import { makeExitCostOracle } from '../exit/cost_oracle'
@@ -66,6 +67,8 @@ export interface AtomicSendDeps {
   db: Db
   /** arkswapd's API base (no /v2 suffix). */
   arkswapdUrl: string
+  /** arkswapd's send terms while it is known to be up (open.ts): with them a send doesn't ask for an offer first. */
+  terms?: () => SendTerms | undefined
   /**
    * Esplora REST base (optional). When set, the refund path estimates the
    * chain's MTP before submitting — a submit while blocktime < T is not just
@@ -93,7 +96,7 @@ export interface AtomicSendResult {
   swapId: string
 }
 
-interface InitResponse {
+export interface InitResponse {
   swapId: string
   boltzPubkey: string
   refundLocktime: number
@@ -169,6 +172,14 @@ const FUND_AGAIN_MS = [0, 500, 1_500]
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * How old a view of our coins may be to open a send on. The SDK keeps it current
+ * (its event stream, and a poll a minute behind that) and writes our own spends
+ * into it; a coin gone all the same is refused by the Ark server, and the send
+ * starts over on a fresh read.
+ */
+const COINS_MAX_AGE_MS = 600_000
+
 interface FundReply {
   status: string
   preimage?: string
@@ -223,15 +234,41 @@ export function fundingValue(total: number, cost: number, dust: number, vhtlc: b
  * The hand-off to arkswapd leaves beside the funding's finalize, not after it: by
  * then the server has accepted and signed the funding, so the coin's outpoint is
  * settled, and arkswapd waits the moment it takes to appear.
+ *
+ * With arkswapd's terms at hand the send opens on them, a round trip sooner
+ * (open.ts). If that is turned down, for whatever reason, it starts over with
+ * everything read afresh: the terms, the coins and the server's info may each have
+ * gone stale, and /send/init knows better on all of them.
  */
 export async function atomicSend(
   deps: AtomicSendDeps,
   invoice: string,
   invoiceSats: number,
 ): Promise<AtomicSendResult> {
+  const terms = deps.terms?.()
+  if (terms) {
+    const swapId = hex.encode(crypto.getRandomValues(new Uint8Array(16)))
+    try {
+      return await sendOnTurn(deps, invoice, invoiceSats, { swapId, terms })
+    } catch (err) {
+      // Its row stays from the moment anything may have been accepted (and then
+      // there is no second try), and is gone when nothing was.
+      if (new SqliteAtomicSwapRepository(deps.db).get(swapId)) throw err
+      console.log(`atomic send: could not open on the known terms (${err instanceof Error ? err.message : err}) — asking arkswapd for an offer`)
+    }
+  }
+  return sendOnTurn(deps, invoice, invoiceSats)
+}
+
+async function sendOnTurn(
+  deps: AtomicSendDeps,
+  invoice: string,
+  invoiceSats: number,
+  unasked?: { swapId: string; terms: SendTerms },
+): Promise<AtomicSendResult> {
   const turn = fundingTurn(deps.wallet)
   try {
-    return await sendOnTurn(deps, invoice, invoiceSats, turn)
+    return await fundAndPay(deps, invoice, invoiceSats, turn, unasked)
   } finally {
     turn.done() // for a send that ended before its funding did
   }
@@ -272,11 +309,12 @@ function fundingTurn(wallet: Wallet) {
   }
 }
 
-async function sendOnTurn(
+async function fundAndPay(
   deps: AtomicSendDeps,
   invoice: string,
   invoiceSats: number,
   turn: ReturnType<typeof fundingTurn>,
+  unasked?: { swapId: string; terms: SendTerms },
 ): Promise<AtomicSendResult> {
   const indexer = new RestIndexerProvider(deps.arkServerUrl)
   const repo = new SqliteAtomicSwapRepository(deps.db)
@@ -308,17 +346,19 @@ async function sendOnTurn(
   // The info comes from the wallet's own provider, which keeps it (src/wallet.ts):
   // that is what makes arkd refuse the funding if what we built the script from
   // has gone stale.
-  warmPaymentPreflights(deps.arkServerUrl, deps.arkswapdUrl)
-  const readCoins = () => deps.wallet.getSpendableVtxos({ withRecoverable: false })
-  const [info, init, coinsAtStart] = await Promise.all([
-    deps.wallet.arkProvider.getInfo(),
-    postJson<InitResponse>(`${deps.arkswapdUrl}/v1/swap/send/init`, {
-      invoice,
-      userPubkey: hex.encode(userXOnly),
-      scriptVersion: SCRIPT_VERSION,
-    }),
-    readCoins(),
-  ])
+  //
+  // Opening unasked, all three are already here: arkswapd's answer is worked out
+  // from its terms, and the coins are the SDK's own view of them.
+  const readCoins = (maxSyncAgeMs?: number) => deps.wallet.getSpendableVtxos({ withRecoverable: false, maxSyncAgeMs })
+  const userPubkey = hex.encode(userXOnly)
+  warmPreflights(deps.arkServerUrl, unasked ? ['finalize'] : ['submit', 'finalize'])
+  const { info, init, coinsAtStart } = unasked
+    ? { ...(await openOurselves(deps.wallet, unasked.terms, unasked.swapId, a)), coinsAtStart: undefined }
+    : await Promise.all([
+        deps.wallet.arkProvider.getInfo(),
+        postJson<InitResponse>(`${deps.arkswapdUrl}/v1/swap/send/init`, { invoice, userPubkey, scriptVersion: SCRIPT_VERSION }),
+        readCoins(),
+      ]).then(([info, init, coinsAtStart]) => ({ info, init, coinsAtStart }))
   const serverXOnly = toXOnly(hex.decode(info.signerPubkey))
   const unroll = serverUnrollScript(info.checkpointTapscript)
   const dust = Number(info.dust)
@@ -389,7 +429,8 @@ async function sendOnTurn(
   const eligibility = vhtlc
     ? { dust, refundLocktime: BigInt(nowS + vhtlcLife), marginSecs: 0 }
     : { dust, refundLocktime: T, marginSecs: FUNDING_MARGIN_SECS }
-  const ownVtxos = (await turn.take()) ? await readCoins() : coinsAtStart
+  const mayBeSpent = await turn.take()
+  const ownVtxos = coinsAtStart === undefined ? await readCoins(COINS_MAX_AGE_MS) : mayBeSpent ? await readCoins() : coinsAtStart
   const eligible = ownVtxos.filter((v) => isEligibleFundingInput(v, eligibility).eligible)
   const selectOpts = { target: a + fee, changeDust: dust, exitCostOf: makeExitCostOracle(deps.db) }
   // No depth cap (maxChainDepth): the exit-cost oracle already takes the
@@ -504,6 +545,7 @@ async function sendOnTurn(
     // still reports as spendable for a moment). The recipient is the only one, so
     // the shared coin is output 0, the change behind it.
     const stopListening = onFinalizing(scriptHex, handOver)
+    const submitDirectly = unasked ? submitVia(scriptHex, openVia(deps.arkswapdUrl, { init, info, invoice, userPubkey })) : undefined
     const sent = deps.wallet
       .send({
         recipients: [{ address: script.address(hrp(info.network), serverXOnly).encode(), amount: Vp }],
@@ -515,12 +557,18 @@ async function sendOnTurn(
       )
       .finally(() => {
         stopListening()
+        submitDirectly?.()
         turn.done()
       })
     await Promise.race([sent, handOff])
     if (!shared) {
       const { txid, error } = await sent
       if (txid === undefined) {
+        // Nothing is out there: the row goes, and atomicSend asks for an offer.
+        if (unasked && !wasSubmittedTo(deps.db, scriptHex)) {
+          repo.discard(init.swapId)
+          throw error
+        }
         // The funding was rejected, or cut off before the server's answer. If
         // nothing was created there is no shared vtxo, no proof to mirror and
         // nothing to refund or cancel: terminalize now rather than leave an

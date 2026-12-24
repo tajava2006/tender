@@ -12,13 +12,13 @@ export class HttpStatusError extends Error {
   }
 }
 
-/** POST JSON to arkswapd; throws HttpStatusError (status + body) on a non-2xx. */
+/**
+ * POST JSON to arkswapd; throws HttpStatusError (status + body) on a non-2xx. No
+ * content-type is named: arkswapd doesn't look, and naming JSON makes Chrome ask
+ * permission first, a round trip of its own.
+ */
 export async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  })
+  const res = await fetch(url, { method: 'POST', body: JSON.stringify(body) })
   if (!res.ok) {
     throw new HttpStatusError(res.status, `${url} -> ${res.status}: ${await res.text().catch(() => '')}`)
   }

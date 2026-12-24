@@ -287,6 +287,16 @@ two-step mode (`oneShotSubmit: false`). Both keep two rules:
   in its submit journal (`src/submits.ts` there, for everything it submits), by
   arkswapd on the receive's row.
 
+A send's funding may reach arkd through arkswapd (`/send/open`): the bridge works
+out arkswapd's offer from its published terms, and the request that opens the swap
+carries the funding tx, which saves the round trip of asking first. The rules
+hold unchanged. The checkpoints in it are unsigned, the answer is verified like
+arkd's own, and the signed checkpoints go to arkd directly. arkswapd's word that it
+did not submit is not taken either: the bridge asks arkd before it forgets the tx.
+What an arkswapd can do with a tx it was handed is hold it back and submit it later.
+That locks the coins it spends without giving them to anyone, which an operator can
+do in any case; the bridge still holds everything their exit needs.
+
 The cooperative cancel follows the first rule too. arkswapd decides whether a
 payment "failed", so it never sees the bridge's signatures: it closes the swap
 for good, returns its own two (`signOnly`), and the bridge completes, submits

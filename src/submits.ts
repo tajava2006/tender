@@ -21,7 +21,7 @@ import { failArkSend, settleArkSend } from './history'
 // It sits on the provider rather than in the send code, so nothing that submits
 // can go around it: the SDK's own sends included.
 
-type Submitter = Pick<ArkProvider, 'submitTx' | 'finalizeTx'>
+type Submitter = Pick<ArkProvider, 'submitTx' | 'finalizeTx' | 'getInfo'>
 
 /**
  * A wallet send whose outcome this call could not learn. The server may hold it,
@@ -83,6 +83,37 @@ export function hasOpenSubmitTo(db: Db, script: string): boolean {
   return rows(db, 'open').some((r) => outputScripts(r.arkTx).includes(script))
 }
 
+/** Has anything paying `script` gone out that wasn't turned down on the spot? */
+export function wasSubmittedTo(db: Db, script: string): boolean {
+  return db
+    .query<{ ark_tx: string }, []>(`SELECT ark_tx FROM offchain_submits`)
+    .all()
+    .some((r) => outputScripts(r.ark_tx).includes(script))
+}
+
+/**
+ * Takes a submit to the Ark server in our place and brings its answer. Throws
+ * NotSubmitted when it didn't, the server's own error when that is the answer, and
+ * anything else for "no idea".
+ */
+export type Carrier = ArkProvider['submitTx']
+
+/** A carrier says the Ark server never got the tx. */
+export class NotSubmitted extends Error {}
+
+const carriers = new Map<string, Carrier>()
+
+/** The next submit of a tx paying `script` leaves through `carry`. Returns the undo. */
+export function submitVia(script: string, carry: Carrier): () => void {
+  carriers.set(script, carry)
+  return () => {
+    if (carriers.get(script) === carry) carriers.delete(script)
+  }
+}
+
+const carrierOf = (arkTxB64: string): Carrier | undefined =>
+  carriers.size === 0 ? undefined : outputScripts(arkTxB64).map((s) => carriers.get(s)).find((c) => c !== undefined)
+
 type Outpoint = { txid: string; vout: number }
 const finalizing = new Map<string, (coin: Outpoint) => void>()
 
@@ -115,7 +146,8 @@ function announceFinalizing(db: Db, arkTxid: string): void {
 
 /** The server read the tx and turned it down. "duplicated" is the opposite: it already has it. */
 const turnedDown = (e: unknown): boolean =>
-  e instanceof DigestMismatchError || (isArkError(e) && e.name !== 'INTERNAL_ERROR' && !/duplicated offchain tx/.test(e.message))
+  e instanceof DigestMismatchError ||
+  e instanceof NotSubmitted || (isArkError(e) && e.name !== 'INTERNAL_ERROR' && !/duplicated offchain tx/.test(e.message))
 
 /** An input went on chain after the submit, so no retry can ever finalize it. */
 const neverFinishable = (e: unknown): boolean => isArkError(e) && e.name === 'VTXO_ALREADY_UNROLLED'
@@ -149,26 +181,42 @@ export function journalSubmits<P extends Submitter>(
     const answered = (finalArkTx: string): void =>
       void db.query(`UPDATE offchain_submits SET server_ark_tx = ? WHERE ark_txid = ?`).run(finalArkTx, arkTx.id)
 
+    const carry = carrierOf(arkTxB64)
+    // Whether an earlier request may have got there: a refusal after that may be
+    // about the coins it spent.
+    let maybeThere = !first
     for (let attempt = 0; ; attempt++) {
       try {
-        const res = await submit(arkTxB64, checkpointsB64)
+        const res = await (carry ?? submit)(arkTxB64, checkpointsB64)
         answered(res.finalArkTx)
         return res
       } catch (e) {
-        // Only the answer to the one and only submit says nothing was taken: a
-        // later refusal may be about the coins an earlier, unanswered one spent.
-        if (first && attempt === 0 && turnedDown(e)) {
+        const refused = turnedDown(e)
+        if (refused && !maybeThere && !carry) {
           drop(db, arkTx.id)
           throw e
         }
-        const held = await acceptedCopies(indexer, arkTx, checkpointsB64.map(decodePsbt)).catch(() => undefined)
+        // A carrier's word is not the server's: believed wrongly, it would cost us
+        // the record of a tx that holds our coins. The server is asked itself, and
+        // for its info too, in case that is what the refusal was about (the provider
+        // does this for its own submits).
+        const [held] = await Promise.all([
+          acceptedCopies(indexer, arkTx, checkpointsB64.map(decodePsbt)).catch(() => null),
+          carry && refused ? provider.getInfo().catch(() => {}) : undefined,
+        ])
         if (held) {
           const finalArkTx = encodePsbt(held.arkTx)
           answered(finalArkTx)
           return { arkTxid: arkTx.id, finalArkTx, signedCheckpointTxs: held.checkpoints.map(encodePsbt) }
         }
+        const couldAsk = held === undefined
+        if (refused && !maybeThere && couldAsk) {
+          drop(db, arkTx.id)
+          throw e
+        }
+        if (!refused) maybeThere = true
         const wait = waits[attempt]
-        if (wait === undefined || turnedDown(e)) throw patient ? new SubmitUnresolved(arkTx.id, e) : e
+        if (wait === undefined || (refused && maybeThere)) throw patient ? new SubmitUnresolved(arkTx.id, e) : e
         await sleep(wait)
       }
     }

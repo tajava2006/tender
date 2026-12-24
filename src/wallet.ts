@@ -65,6 +65,8 @@ export const VTXO_RENEW_THRESHOLD_SECONDS = 3600
 // accepted any ASP.
 export const MIN_CHECKPOINT_EXIT_DELAY_SECONDS = 86016n
 
+const INFO_TTL_MS = 600_000
+
 /**
  * Throws (→ degraded boot, same message prefix the SDK used) when the ASP's
  * checkpoint exit delay is below our floor or not time-based. Mainnet-class
@@ -102,14 +104,14 @@ export async function initArkWallet(
   const indexerProvider = new RestIndexerProvider(cfg.arkServerUrl)
   observe('ark', indexerProvider)
   if (hooks.db) journalSubmits(hooks.db, restOperator, indexerProvider, { patient: true })
-  // The server's info is kept for a minute: a payment reads it up to twice (the
-  // send itself, then the SDK when the funding leaves change) and each read is
-  // a round trip through the operator's tunnel. The SDK's renewal poll asks
-  // about once a minute, so it is usually there already. Staleness is caught
-  // before money moves: every spend carries the digest of the info this same
+  // The server's info is kept: a payment reads it up to twice (the send itself,
+  // then the SDK when the funding leaves change) and each read is a round trip
+  // through the operator's tunnel. The SDK's renewal poll asks about once a
+  // minute, so it is renewed there and not in front of a payment. Staleness is
+  // caught before money moves: every spend carries the digest of the info this same
   // provider last read, and arkd refuses a digest that is no longer its own.
   // Info read anywhere else has no such check — a send must use this provider.
-  const operatorProvider = new CachingOperatorProvider(restOperator)
+  const operatorProvider = new CachingOperatorProvider(restOperator, INFO_TTL_MS)
   if (cfg.network !== 'regtest') assertCheckpointExitDelay(await operatorProvider.getInfo())
 
   const onchainProvider = new EsploraProvider(cfg.esploraUrls[0]!)

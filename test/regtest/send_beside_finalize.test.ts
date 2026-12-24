@@ -14,6 +14,7 @@ import { LndClient } from '../../packages/arkswapd/lnd/client.ts'
 import { createLogger } from '../../packages/arkswapd/log.ts'
 import { SwapStore } from '../../packages/arkswapd/store.ts'
 import { SqliteAtomicSwapRepository } from '../../src/atomic'
+import { watchSendTerms } from '../../src/atomic/open'
 import { cancelAtomicSend, resumeAtomicSends } from '../../src/atomic/send'
 import type { Db } from '../../src/db'
 import { classifyDisappearance } from '../../src/exit/evidence'
@@ -26,6 +27,8 @@ import { initArkWallet } from '../../src/wallet'
 // hand-off that travels beside the funding's finalize, and what becomes of the
 // money when a request or an answer is lost on the way. Proxies in front of arkd
 // and arkswapd drop, hold or doctor them on cue; both are the real thing behind.
+// Everything runs twice: opened with /send/init, and on the terms we know, where
+// the funding's submit goes to arkswapd (/send/open) instead of arkd.
 //
 //   eval "$(test-script/regtest-swap.sh env)" && bun test test/regtest/send_beside_finalize.test.ts
 
@@ -65,7 +68,7 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
   const quiet = {
     /** finalizes let through before the next ones are dropped */
     finalizes: Infinity,
-    /** answers to submit to lose */
+    /** answers to a submit to lose, /send/open's included */
     loseSubmits: 0,
     /** runs before a finalize is passed on */
     beforeFinalize: undefined as (() => Promise<void>) | undefined,
@@ -83,6 +86,17 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
     const body = req.method === 'GET' ? undefined : await req.text()
     return { path: u.pathname, body, send: () => fetch(base + u.pathname + u.search, { method: req.method, headers, body }) }
   }
+  /** The answer to a submit, on its way back. */
+  const submitted = async (res: Response, sent: string): Promise<Response> => {
+    if (net.loseSubmits > 0) {
+      net.loseSubmits--
+      return dropped()
+    }
+    if (!net.withholdSignature || !res.ok) return res
+    const answer = (await res.json()) as { arkTxid: string; finalArkTx: string }
+    net.withheld.set(answer.arkTxid, sent) // the tx with our signature alone
+    return Response.json({ ...answer, finalArkTx: sent })
+  }
   const arkd = Bun.serve({
     port: 0,
     idleTimeout: 0,
@@ -90,16 +104,7 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
       const { path, body, send } = await forward(ARKD!, req)
       if (path === '/v1/tx/submit') {
         net.log.push('submit')
-        const res = await send()
-        if (net.loseSubmits > 0) {
-          net.loseSubmits--
-          return dropped()
-        }
-        if (!net.withholdSignature || !res.ok) return res
-        const answer = (await res.json()) as { arkTxid: string; finalArkTx: string }
-        // what we sent: the tx with our signature alone
-        net.withheld.set(answer.arkTxid, (JSON.parse(body!) as { signedArkTx: string }).signedArkTx)
-        return Response.json({ ...answer, finalArkTx: net.withheld.get(answer.arkTxid) })
+        return submitted(await send(), (JSON.parse(body!) as { signedArkTx: string }).signedArkTx)
       }
       if (path === '/v1/tx/finalize') {
         await net.beforeFinalize?.()
@@ -123,10 +128,12 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
     port: 0,
     idleTimeout: 0,
     async fetch(req) {
-      const { path, send } = await forward(ARKSWAPD!, req)
+      const { path, body, send } = await forward(ARKSWAPD!, req)
       const call = path.replace('/v1/swap/send/', '')
+      if (call === '/v1/swap/info') return send()
       net.log.push(call)
       const res = await send()
+      if (call === 'open') return submitted(res, (JSON.parse(body!) as { arkTx: string }).arkTx)
       return net.loseSwapd === call ? dropped() : res
     },
   })
@@ -150,7 +157,7 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
     open: () => number
   }
   const users: Wallet[] = []
-  const openUser = async (...coins: number[]): Promise<User> => {
+  const openUser = async (first: 'init' | 'open', ...coins: number[]): Promise<User> => {
     const db = openDatabase(join(mkdtempSync(join(tmpdir(), 'beside-')), 'b.sqlite'))
     const { wallet, address, identity } = await initArkWallet(
       { arkServerUrl: ARKD_VIA, network: 'regtest', esploraUrls: [ESPLORA] } as never,
@@ -166,12 +173,17 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
     await waitFor('the wallet funded', async () => ((await total()) === want && (await wallet.getSpendableVtxos()).length === coins.length ? true : undefined))
     const repo = new SqliteAtomicSwapRepository(db)
     const deps = { wallet, arkServerUrl: ARKD_VIA, db, arkswapdUrl: SWAPD_VIA }
+    const terms = watchSendTerms(SWAPD_VIA)
+    if (first === 'open') {
+      terms.onState(true)
+      await waitFor('arkswapd’s terms', () => terms.current())
+    }
     return {
       wallet,
       db,
       identity,
       own,
-      pay: (bolt11) => sendLightning({ wallet, arkServerUrl: ARKD_VIA, db, lightning: { arkswapdUrl: SWAPD_VIA } }, bolt11),
+      pay: (bolt11) => sendLightning({ wallet, arkServerUrl: ARKD_VIA, db, lightning: { arkswapdUrl: SWAPD_VIA, terms: terms.current } }, bolt11),
       swap: (hash) => repo.getByPaymentHash(hash)!,
       coins: list,
       total,
@@ -199,13 +211,15 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
     swapd.stop(true)
   })
 
+  for (const first of ['init', 'open'] as const)
   for (const [name, sats] of [['4-leaf', 21], ['VHTLC', 5_000]] as const) {
     const cost = sats + Math.ceil(sats * 0.005)
+    const opening = first === 'init' ? ['init', 'submit'] : ['open']
 
-    describe(name, () => {
+    describe(`${name}, by /send/${first}`, () => {
       let u: User
       beforeAll(async () => {
-        u = await openUser(START)
+        u = await openUser(first, START)
       }, 120_000)
       /** Every test starts and ends with the wallet whole but for what was paid. */
       let whole = START
@@ -222,7 +236,7 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
         const res = await u.pay(inv.payment_request)
         expect(sha256(res.preimage)).toBe(inv.r_hash)
         expect(peer('lookupinvoice', inv.r_hash).state).toBe('SETTLED')
-        expect(net.log).toEqual(['init', 'submit', 'fund', 'finalize'])
+        expect(net.log).toEqual([...opening, 'fund', 'finalize'])
         await booked(u, inv.r_hash)
         await holds(u, (whole -= cost))
         expect(u.open()).toBe(0)
@@ -237,7 +251,7 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
         expect(sha256((await u.pay(inv.payment_request)).preimage)).toBe(inv.r_hash)
         await booked(u, inv.r_hash)
         await holds(u, (whole -= cost))
-        expect(net.log.filter((l) => l === 'submit').length).toBe(1)
+        expect(net.log.filter((l) => ['submit', 'open'].includes(l)).length).toBe(1)
       }, 120_000)
 
       test('the funding’s finalize never gets through → unresolved; the next pass finishes it and gets the money back', async () => {
@@ -307,7 +321,7 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
         await holds(u, (whole -= cost))
       }, 120_000)
 
-      test('arkswapd’s funding of a receive, cut off → the next look finishes that one, and the receiver is paid', async () => {
+      if (first === 'init') test('arkswapd’s funding of a receive, cut off → the next look finishes that one, and the receiver is paid', async () => {
         const store = SwapStore.open(join(mkdtempSync(join(tmpdir(), 'beside-swapd-')), 's.sqlite'))
         const signer = new ArkSigner(randomBytes(32), ARKD_VIA)
         const receive = new ReceiveService({
@@ -352,8 +366,9 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
     })
   }
 
-  test('a server that keeps its signature to itself gets no checkpoint signature from us, and the coin stays exitable', async () => {
-    const u = await openUser(20_000)
+  for (const first of ['init', 'open'] as const)
+  test(`by /send/${first}: a server that keeps its signature to itself gets no checkpoint signature from us, and the coin stays exitable`, async () => {
+    const u = await openUser(first, 20_000)
     const [coin] = await u.wallet.getSpendableVtxos()
     net.withholdSignature = true
     const inv = peer('addinvoice', '--amt', '21') as { payment_request: string; r_hash: string }
@@ -380,7 +395,7 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
   }, 180_000)
 
   test('a plain Ark send cut off at its finalize is finished in the background, once', async () => {
-    const [from, to] = [await openUser(10_000), await openUser(1_000)]
+    const [from, to] = [await openUser('init', 10_000), await openUser('init', 1_000)]
     net.finalizes = 0
     const e = await failure(from.wallet.send({ recipients: [{ address: await to.wallet.getAddress(), amount: 4_000 }] }))
     expect(e).toBeInstanceOf(SubmitUnresolved)
@@ -393,19 +408,22 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
     expect(net.log.filter((l) => l === 'submit').length).toBe(1)
   }, 180_000)
 
-  test('five zaps fired together from a single coin all go through', async () => {
-    const u = await openUser(50_000)
+  for (const first of ['init', 'open'] as const)
+  test(`by /send/${first}: five zaps fired together from a single coin all go through`, async () => {
+    const u = await openUser(first, 50_000)
     const invs = Array.from({ length: 5 }, () => peer('addinvoice', '--amt', '21') as { payment_request: string; r_hash: string })
     const t0 = Date.now()
     const paid = await Promise.all(invs.map((i) => u.pay(i.payment_request)))
-    console.log(`five at once: ${Date.now() - t0} ms`)
+    console.log(`${first}: five at once: ${Date.now() - t0} ms`)
     expect(paid.map((p) => sha256(p.preimage))).toEqual(invs.map((i) => i.r_hash))
     for (const i of invs) await booked(u, i.r_hash)
     await holds(u, 50_000 - 5 * 22)
+    expect(net.log.filter((l) => l === first).length).toBe(5) // and none needed the other way
   }, 180_000)
 
-  test('thirty zaps in a row: what is locked stays small, and the coins do not pile up', async () => {
-    const u = await openUser(50_000)
+  for (const first of ['init', 'open'] as const)
+  test(`by /send/${first}: thirty zaps in a row: what is locked stays small, and the coins do not pile up`, async () => {
+    const u = await openUser(first, 50_000)
     let most = 0
     const locked: number[] = []
     const ms: number[] = []
@@ -421,9 +439,10 @@ describe.skipIf(!ARKD || !ARKSWAPD || !CERT || !MACAROON)('paying beside the fin
     }
     await holds(u, 50_000 - 30 * 22)
     ms.sort((a, b) => a - b)
-    console.log(`thirty zaps: median ${ms[15]} ms; at most ${most} coins, ${Math.max(...locked)} sats locked; coins now ${(await u.coins()).join(', ')}`)
+    console.log(`${first}: thirty zaps: median ${ms[15]} ms; at most ${most} coins, ${Math.max(...locked)} sats locked; coins now ${(await u.coins()).join(', ')}`)
     expect(Math.max(...locked)).toBeLessThan(22 + 2 * 330 + 330)
     expect(most).toBeLessThanOrEqual(3)
     expect(u.open()).toBe(0)
+    expect(net.log.filter((l) => l === first).length).toBe(30)
   }, 300_000)
 })

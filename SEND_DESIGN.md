@@ -279,6 +279,28 @@ the SDK's included:
 the moment its funding is about to be finalized — accepted, its txid final — and
 `/send/fund` goes to arkswapd beside the finalize instead of after it.
 
+**And a Lightning send drops the round trip before it, too.** `/send/init` answers
+with things the bridge can compute once it knows arkswapd's terms: its key, the fee
+rule, the window, its clock. `src/atomic/open.ts` reads those from `/v1/swap/info`
+when the push channel comes up and drops them when it goes down. With them at hand
+`atomicSend` builds the offer itself, picks coins from the SDK's own view of them,
+and the journal hands that one submit to arkswapd (`submitVia` → `/send/open`)
+instead of to the Ark server. Seen from a phone:
+
+    /send/init + coins → submit → finalize ∥ /send/fund     three round trips
+    /send/open         → finalize ∥ /send/fund               two
+
+It is a shortcut in front of the long way, never a replacement. Whatever turns it
+down (new fee, new server settings, a coin that is gone, a clock, an older
+arkswapd, a 404 from the proxy), `atomicSend` doesn't ask why: it drops the row and
+starts over with `/send/init` and everything read afresh. It does that only when
+nothing can have moved, which the Ark server decides and not arkswapd: a refusal is
+checked with it before the journal's row goes, and while that can't be settled the
+payment stays "unresolved", with no second try. No channel, no shortcut, so that an
+arkswapd that is down still fails a send before anything has moved. The price: T is
+the full send window instead of one measured on the route, which matters only if
+arkswapd vanishes for good after the funding.
+
 **Payments fired together** take turns between choosing coins and having spent
 them (`fundingTurn` in `src/atomic/send.ts`). Each re-reads the coins when its
 turn comes, so several zaps go out from a single coin, one on the other's

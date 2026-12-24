@@ -6,7 +6,7 @@ import { atomicSend } from '../../src/atomic/send'
 import { openTempDb, type TempDb } from '../helpers/db'
 import { invoiceWithHash } from '../helpers/mocks'
 
-// The wallet's provider keeps the server's info for a minute (src/wallet.ts).
+// The wallet's provider keeps the server's info for a while (src/wallet.ts).
 // What makes that safe with money: the spend goes out under the digest of the
 // info it was built from, and a server whose settings have moved refuses it.
 

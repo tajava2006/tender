@@ -53,7 +53,7 @@ src/
                                baselines — no backfill), own-boarding-input
                                sweep suppression, esplora-confirmed settles
   wallet.ts                  — privateKey → SingleKey → Wallet (in-memory repos)
-                               The Ark server's info is kept 60 s on the
+                               The Ark server's info is kept 10 min on the
                                wallet's own provider; a send reads it there
                                (wallet.arkProvider), never from a second
                                provider — the digest that lets arkd refuse a
@@ -66,8 +66,9 @@ src/
                                finishes what was cut off (boot + every reconcile
                                tick, before the swap passes); SubmitUnresolved =
                                the server may have it, report pending; and
-                               onFinalizing is where a send hands off to arkswapd
-                               (SEND_DESIGN §6c)
+                               onFinalizing is where a send hands off to arkswapd,
+                               submitVia how its funding goes out through
+                               arkswapd's /send/open (SEND_DESIGN §6c)
   preflight.ts               — a payment's later CORS preflights asked for with
                                its first requests (browser engine only)
   destination.ts             — parseDestination: typed / pasted / scanned text
@@ -132,6 +133,11 @@ src/
                                backstop; dead endpoint degrades to polling.
                                URL derived from the arkswapd URL; its state
                                is arkswapd's row on the Services panel
+  atomic/open.ts             — the shortcut that opens a send without asking for
+                               an offer: arkswapd's terms (known while the push
+                               channel is up), our own offer, /send/open. Turned
+                               down for any reason → atomicSend starts over with
+                               /send/init
   polyfills.ts               — @noble/curves + @scure/btc-signer ESM warming
                                (bun async-ESM require trap) + EventSource shim
   core.ts                    — createBridge(platform) → { fetch, stop }:

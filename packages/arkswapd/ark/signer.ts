@@ -1,5 +1,6 @@
 import { hex } from '@scure/base'
 import {
+  buildVersion,
   DefaultVtxo,
   getAllNormalizedVtxos,
   getNetwork,
@@ -32,6 +33,8 @@ const timelockType = (v: bigint): 'seconds' | 'blocks' => (v >= 512n ? 'seconds'
 // arkd signer rotation or settings change is picked up without a restart.
 const INFO_TTL_MS = 60_000
 
+const ARKD_SUBMIT_TIMEOUT_MS = 30_000
+
 export class ArkSigner {
   readonly identity: SingleKey
   readonly ark: OperatorProvider
@@ -40,7 +43,7 @@ export class ArkSigner {
 
   constructor(
     privateKey: Uint8Array,
-    arkdUrl: string,
+    private readonly arkdUrl: string,
     providers: { ark?: OperatorProvider; indexer?: IndexerProvider } = {},
     private readonly infoTtlMs = INFO_TTL_MS,
   ) {
@@ -58,6 +61,22 @@ export class ArkSigner {
       this.cached = { info: await this.ark.getInfo(), at: Date.now() }
     }
     return this.cached.info
+  }
+
+  /**
+   * Submit a wallet's own tx for it, as it would itself: under the digest of the
+   * arkd info it was built from, so arkd is the one to judge that. The answer goes
+   * back unread. Rejects when there was none, which says nothing about whether
+   * arkd took the tx.
+   */
+  async submitFor(tx: { arkTx: string; checkpoints: string[]; digest: string }): Promise<{ status: number; text: string }> {
+    const res = await fetch(`${this.arkdUrl}/v1/tx/submit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-build-version': buildVersion, 'x-digest': tx.digest },
+      body: JSON.stringify({ signedArkTx: tx.arkTx, checkpointTxs: tx.checkpoints }),
+      signal: AbortSignal.timeout(ARKD_SUBMIT_TIMEOUT_MS),
+    })
+    return { status: res.status, text: await res.text() }
   }
 
   async serverXOnly(): Promise<Uint8Array> {

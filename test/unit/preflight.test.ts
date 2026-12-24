@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { RestOperatorProvider } from '@arkade-os/sdk'
-import { warmPaymentPreflights } from '../../src/preflight'
+import { postJson } from '../../src/atomic/http'
+import { warmPreflights } from '../../src/preflight'
 
 const realFetch = globalThis.fetch
 afterEach(() => {
@@ -9,11 +10,11 @@ afterEach(() => {
 })
 const headerNames = (init?: RequestInit) => [...new Headers(init?.headers).keys()].sort()
 
-describe('warmPaymentPreflights', () => {
+describe('warmPreflights', () => {
   test('nothing outside a browser engine', () => {
     const urls: string[] = []
     globalThis.fetch = (async (u: string) => urls.push(u)) as unknown as typeof fetch
-    warmPaymentPreflights('http://ark', 'http://swap')
+    warmPreflights('http://ark', ['submit', 'finalize'])
     expect(urls).toEqual([])
   })
 
@@ -38,9 +39,21 @@ describe('warmPaymentPreflights', () => {
       warmed.set(u, headerNames(init))
       throw new Error('offline')
     }) as unknown as typeof fetch
-    warmPaymentPreflights('http://ark', 'http://swap')
+    warmPreflights('http://ark', ['submit', 'finalize'])
     await Bun.sleep(1) // a failure stays here
     for (const [url, names] of real) expect(warmed.get(url)).toEqual(names)
-    expect(warmed.get('http://swap/v1/swap/send/fund')).toEqual(['content-type'])
+    warmed.clear()
+    warmPreflights('http://ark', ['finalize'])
+    expect([...warmed.keys()]).toEqual(['http://ark/v1/tx/finalize'])
+  })
+  test('and arkswapd’s requests have none to warm: no header Chrome would ask about', async () => {
+    let sent: RequestInit | undefined
+    globalThis.fetch = (async (_u: string, init?: RequestInit) => {
+      sent = init
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+    await postJson('http://swap/v1/swap/send/fund', { a: 1 })
+    expect(headerNames(sent)).toEqual([])
+    expect(typeof sent!.body).toBe('string') // text/plain, the one type a cross-origin POST may carry unasked
   })
 })

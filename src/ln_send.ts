@@ -1,5 +1,6 @@
 import type { Db } from './db'
 import type { Wallet } from '@arkade-os/sdk'
+import type { SendTerms } from 'arkswap-core'
 import { SqliteAtomicSwapRepository, SwapDirection } from './atomic'
 import { AtomicInsufficientFunds, atomicSend } from './atomic/send'
 import { decodeInvoice } from './lib/bolt11'
@@ -9,6 +10,8 @@ import type { NotifyFn } from './nostr/notifier'
 export interface LightningRails {
   /** arkswapd's API base. */
   arkswapdUrl: string
+  /** arkswapd's send terms, while its push channel is up (atomic/open.ts). */
+  terms?: () => SendTerms | undefined
 }
 
 export interface LnSendDeps {
@@ -73,6 +76,7 @@ export async function sendLightning(deps: LnSendDeps, invoice: string): Promise<
         arkServerUrl: deps.arkServerUrl,
         db: deps.db,
         arkswapdUrl: deps.lightning.arkswapdUrl,
+        terms: deps.lightning.terms,
         notify: deps.notify,
       },
       invoice,

@@ -307,6 +307,31 @@ describe('recoverSubmits', () => {
   })
 })
 
+test('a swap spend sent again after an unanswered try: a refusal now may be about that try, so its row stays', async () => {
+  const { ark } = journaledServer(temp.db, d.url)
+  let tx: { arkTx: string; checkpoints: string[] } | undefined
+  const before = d.extra
+  d.extra = (u, init) => {
+    if (u.includes('/virtualTx')) return new Response('', { status: 503 })
+    if (!u.endsWith('/v1/tx/submit')) return before(u, init)
+    const body = JSON.parse(String(init!.body)) as { signedArkTx: string; checkpointTxs: string[] }
+    tx ??= { arkTx: body.signedArkTx, checkpoints: body.checkpointTxs }
+    return Response.json(new ArkdError(6, 'VTXO_ALREADY_SPENT', 'vtxo already spent').body, { status: 400 })
+  }
+  await failure(send()) // only to have a tx at hand; turned down at once, so it leaves no row
+  expect(rows()).toEqual([])
+  const refused = d.extra
+  d.extra = (u, init) => {
+    if (u.endsWith('/v1/tx/submit')) throw new Error('connection reset')
+    return refused(u, init)
+  }
+  await failure(ark.submitTx(tx!.arkTx, tx!.checkpoints))
+  expect(rows()).toMatchObject([{ state: 'open' }])
+  d.extra = refused
+  expect((await failure(ark.submitTx(tx!.arkTx, tx!.checkpoints)))?.message).toContain('already spent')
+  expect(rows()).toMatchObject([{ state: 'open' }])
+})
+
 describe('onFinalizing', () => {
   test('names the coin once both sides’ signatures are stored, before the finalize goes out — for its script alone', async () => {
     const heard: string[] = []

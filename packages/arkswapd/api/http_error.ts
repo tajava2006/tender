@@ -12,6 +12,13 @@ export class HttpError extends Error {
   }
 }
 
+/** `/send/open` refusing before arkd had the tx. The wallet may only try another way when it is told so (`refused`). */
+export class NotSubmitted extends Error {
+  constructor(override readonly cause: Error) {
+    super(cause.message)
+  }
+}
+
 export const badRequest = (message: string) => new HttpError(400, message)
 
 interface ArgSpec {

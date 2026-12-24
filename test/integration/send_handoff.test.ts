@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
 import { hex } from '@scure/base'
 import { ArkAddress, SingleKey, type Wallet } from '@arkade-os/sdk'
-import { decodePsbt, presignCancel } from 'arkswap-core'
+import { decodePsbt, presignCancel, type SendTerms } from 'arkswap-core'
 import { SendService } from '../../packages/arkswapd/api/send.ts'
 import { SwapLocks } from '../../packages/arkswapd/api/http_error.ts'
 import { ArkSigner } from '../../packages/arkswapd/ark/signer.ts'
@@ -11,6 +11,7 @@ import type { PayResult, TrackResult } from '../../packages/arkswapd/lnd/client.
 import { createLogger } from '../../packages/arkswapd/log.ts'
 import { SwapStore } from '../../packages/arkswapd/store.ts'
 import { SqliteAtomicSwapRepository } from '../../src/atomic'
+import { watchSendTerms, type SendTermsWatch } from '../../src/atomic/open'
 import { cancelAtomicSend, inflightSends, resumeAtomicSends, sendScriptForRow } from '../../src/atomic/send'
 import { decodeInvoice } from '../../src/lib/bolt11'
 import { LnSendUnresolved, sendLightning } from '../../src/ln_send'
@@ -40,9 +41,11 @@ let identity: SingleKey
 let store: SwapStore
 let send: SendService
 let server: ReturnType<typeof startHttp>
+/** arkswapd's terms; `known` = the push channel is up, so a send opens on them */
+let terms: SendTermsWatch
 let ln: { pay: () => Promise<PayResult>; track: TrackResult; paid: number }
 /** arkswapd requests as they arrive; throw to lose one, answer to stand in for arkswapd */
-let onSwapd: (path: string, body: Record<string, unknown>) => Response | Promise<Response> | undefined
+let onSwapd: (path: string, body: Record<string, unknown>) => Response | undefined | Promise<Response | undefined>
 /** the same for its answers: true loses this one */
 let loseReply: (path: string) => boolean
 const swapdCalls: { path: string; body: Record<string, unknown> }[] = []
@@ -94,12 +97,21 @@ beforeEach(async () => {
     locks: new SwapLocks(),
     emit: () => {},
   })
-  server = startHttp({ http: { host: '127.0.0.1', port: 0 } } as never, createLogger('error'), { send })
+  server = startHttp({ http: { host: '127.0.0.1', port: 0 } } as never, createLogger('error'), {
+    send,
+    info: async () => ({ network: 'regtest', arkSignerPubkey: d.info.signerPubkey, send: await send.terms() }),
+  })
   d.extra = toArkswapd
+  terms = watchSendTerms(arkswapdUrl())
 })
+const channelUp = async () => {
+  terms.onState(true)
+  await until('arkswapd’s terms', () => terms.current() !== undefined)
+}
 let amount = 21
 const toArkswapd = async (u: string, init?: RequestInit): Promise<Response | undefined> => {
   if (!u.startsWith(arkswapdUrl())) return undefined
+  if (u.endsWith('/v1/swap/info')) return real.fetch(u)
   const path = new URL(u).pathname.replace('/v1/swap/send/', '')
   const body = init?.body ? JSON.parse(String(init.body)) : {}
   swapdCalls.push({ path, body })
@@ -120,7 +132,7 @@ afterEach(async () => {
 })
 
 const atomicDeps = () => ({ wallet, arkServerUrl: d.url, db: temp.db, arkswapdUrl: arkswapdUrl() })
-const pay = (bolt11 = invoice()) => sendLightning({ wallet, arkServerUrl: d.url, db: temp.db, lightning: { arkswapdUrl: arkswapdUrl() } }, bolt11)
+const pay = (bolt11 = invoice()) => sendLightning({ wallet, arkServerUrl: d.url, db: temp.db, lightning: { arkswapdUrl: arkswapdUrl(), terms: terms.current } }, bolt11)
 /** Invoices besides the main one, by payment hash; LND always pays these. */
 const others = new Map<string, Uint8Array>()
 const another = () => {
@@ -157,11 +169,13 @@ const until = async (what: string, ok: () => boolean, ms = 3_000) => {
 /** The post-payment bookkeeping runs behind the answer. */
 const booked = () => until('the claim booked', () => row().state === 'claimed')
 
+for (const first of ['init', 'open'] as const)
 for (const [name, sats] of [['sub-dust (4-leaf)', 21], ['dust+ (VHTLC)', 5_000]] as const) {
   const fee = Math.ceil(sats * 0.005)
-  describe(name, () => {
-    beforeEach(() => {
+  describe(`${name}, by /send/${first}`, () => {
+    beforeEach(async () => {
       amount = sats
+      if (first === 'open') await channelUp()
     })
 
     test('arkswapd is told while the funding’s finalize is still out, waits for the coin, and pays', async () => {
@@ -171,7 +185,7 @@ for (const [name, sats] of [['sub-dust (4-leaf)', 21], ['dust+ (VHTLC)', 5_000]]
       const res = await pay()
       expect(res).toMatchObject({ amount: sats + fee, preimage: hex.encode(preimage) })
       expect(ln.paid).toBe(1)
-      expect(swapdCalls.map((c) => c.path)).toEqual(['init', 'fund'])
+      expect(swapdCalls.map((c) => c.path)).toEqual([first, 'fund'])
       await booked()
       expect(balance()).toBe(START - sats - fee)
     })
@@ -195,12 +209,12 @@ for (const [name, sats] of [['sub-dust (4-leaf)', 21], ['dust+ (VHTLC)', 5_000]]
       await booked()
     })
 
-    test('the funding is refused → failed at once, nothing asked of arkswapd', async () => {
+    test('the funding is refused → failed at once, arkswapd never told to pay', async () => {
       d.refuse = new ArkdError(6, 'VTXO_ALREADY_SPENT', 'vtxo already spent')
       const e = await failure(pay())
       expect(e).not.toBeInstanceOf(LnSendUnresolved)
       expect(row().state).toBe('failed')
-      expect(swapdCalls.map((c) => c.path)).toEqual(['init'])
+      expect(swapdCalls.map((c) => c.path)).toEqual(first === 'open' ? ['open', 'init'] : ['init'])
       expect(balance()).toBe(START)
     })
 
@@ -333,6 +347,379 @@ for (const [name, sats] of [['sub-dust (4-leaf)', 21], ['dust+ (VHTLC)', 5_000]]
     })
   })
 }
+
+describe('opening on arkswapd’s terms (/send/open)', () => {
+  beforeEach(channelUp)
+  const paths = () => swapdCalls.map((c) => c.path)
+  /** Paid once, booked, and nothing else moved. */
+  const paidOnce = async (cost = amount + Math.ceil(amount * 0.005)) => {
+    expect(ln.paid).toBe(1)
+    await booked()
+    expect(balance()).toBe(START - cost)
+    expect(temp.db.query(`SELECT count(*) AS n FROM offchain_submits WHERE state = 'open'`).get()).toEqual({ n: 0 })
+  }
+  const knobs = () => (send as unknown as { d: { knobs: Record<string, number> } }).d.knobs
+  const newTerms = async (are: (t: SendTerms) => boolean) => {
+    terms.onState(true)
+    await until('the new terms', () => terms.current() !== undefined && are(terms.current()!))
+  }
+  const refusal = (path: string) => (path === 'open' ? Response.json({ error: 'no', refused: true }, { status: 400 }) : undefined)
+
+  test('is the first request to leave: no info, no offer, no coins asked for before it', async () => {
+    const before: string[] = []
+    const seen = d.extra
+    d.extra = (u, init) => {
+      if (swapdCalls.length === 0 && !u.endsWith('/send/open')) before.push(u)
+      return seen(u, init)
+    }
+    await pay()
+    expect(before).toEqual([])
+    expect(paths()).toEqual(['open', 'fund'])
+    expect(d.calls).toEqual(['submit', 'finalize', 'submit', 'finalize']) // the funding, arkswapd's claim
+    await paidOnce()
+  })
+
+  test('arkswapd gets a tx it can only pass on: no signature of ours on any checkpoint', async () => {
+    amount = 5_000
+    await pay()
+    const { checkpoints, arkTx } = swapdCalls[0]!.body as { checkpoints: string[]; arkTx: string }
+    expect(signersOf(arkTx)).toEqual([me])
+    expect(checkpoints.flatMap((c) => signersOf(c))).toEqual([])
+    expect(JSON.stringify(swapdCalls[1]!.body)).not.toContain('presigs')
+  })
+
+  describe('refused before the submit → starts over with an offer, and pays', () => {
+    const cases: [string, () => void | Promise<void>, number?][] = [
+      ['the fee has changed since', () => void (knobs().sendFeePercent = 5), 23],
+      ['the window has changed since', () => void (knobs().sendWindowSecs = 300_000)],
+      ['a build that offers another key', () => {
+        const real = terms.current
+        terms = { ...terms, current: () => ({ ...real()!, pubkey: 'aa'.repeat(32) }) }
+      }],
+      ['a request two minutes on its way', () => {
+        const realNow = Date.now
+        onSwapd = (path) => {
+          if (path === 'open') Date.now = () => realNow() + 125_000
+          return undefined
+        }
+      }],
+      ['nginx has the route switched off (404)', () => void (onSwapd = (path) => (path === 'open' ? new Response('<html>', { status: 404 }) : undefined))],
+      ['nginx: too many requests (429)', () => void (onSwapd = (path) => (path === 'open' ? new Response('<html>', { status: 429 }) : undefined))],
+    ]
+    for (const [name, arrange, cost] of cases) {
+      test(name, async () => {
+        const realNow = Date.now
+        try {
+          await arrange()
+          expect((await pay()).preimage).toBe(hex.encode(preimage))
+          expect(paths()).toEqual(['open', 'init', 'fund'])
+          await paidOnce(cost)
+        } finally {
+          Date.now = realNow
+        }
+      })
+    }
+
+    test('one of arkswapd’s own invoices: it needs a T of its own', async () => {
+      store.create({ id: 'r', direction: 'receive', paymentHash: H, amount, refundLocktime: Math.floor(Date.now() / 1000) + 21_600, userPubkey: 'bb'.repeat(32), invoice: invoice(), scriptVersion: 2 })
+      await pay()
+      expect(paths()).toEqual(['open', 'init', 'fund'])
+      await paidOnce()
+    })
+
+    test('no coin outlasts the unmeasured T, but one does the measured one', async () => {
+      d.expiresAt = Math.floor(Date.now() / 1000) + 80 * 3_600
+      await wallet.getVtxos()
+      ;(send as unknown as { routeCltvDelta: () => Promise<number> }).routeCltvDelta = async () => 100
+      await pay()
+      expect(paths()).toEqual(['init', 'fund']) // it never got as far as asking
+      await paidOnce()
+    })
+  })
+
+  describe('refused by the Ark server → starts over', () => {
+    test('its settings have changed: both reads are fresh the second time', async () => {
+      d.digest = 'e'
+      await pay()
+      expect(paths()).toEqual(['open', 'init', 'fund'])
+      await paidOnce()
+    })
+
+    test('the coin was spent somewhere else, the wallet has another', async () => {
+      const [gone] = d.unspent(own)
+      d.give(own, 700)
+      Object.assign(gone!, { spentBy: 'ab'.repeat(32), arkTxid: 'cd'.repeat(32) })
+      await pay()
+      expect(paths()).toEqual(['open', 'init', 'fund'])
+      expect(ln.paid).toBe(1)
+      await booked()
+      expect(balance()).toBe(700 - 22)
+    })
+  })
+
+  test('refused by everyone: the error is the offer’s, nothing moved, and the wallet’s books are as they were', async () => {
+    store.create({ id: 'x', direction: 'send', paymentHash: H, amount, refundLocktime: Math.floor(Date.now() / 1000) + 324_000, userPubkey: 'bb'.repeat(32), feeSats: 1, selfDelay: 512n, invoice: invoice(), scriptVersion: 2 })
+    const e = await failure(pay())
+    expect(e).not.toBeInstanceOf(LnSendUnresolved)
+    expect(e.message).toContain('opened by another wallet')
+    expect(paths()).toEqual(['open', 'init'])
+    expect(d.calls).toEqual([])
+    expect(row()).toBeUndefined()
+    expect(temp.db.query('SELECT * FROM offchain_submits').all()).toEqual([])
+    await pay(another())
+  })
+
+  describe('something got lost', () => {
+    test('arkswapd’s answer: the Ark server’s copy does as well', async () => {
+      loseReply = (path) => path === 'open'
+      await pay()
+      expect(paths()).toEqual(['open', 'fund'])
+      await paidOnce()
+    })
+
+    test('the Ark server’s answer to arkswapd (502)', async () => {
+      d.loseSubmitReplies = 1
+      await pay()
+      expect(paths()).toEqual(['open', 'fund'])
+      await paidOnce()
+    })
+
+    test('the request: the very same one goes out again', async () => {
+      let lost = 0
+      onSwapd = (path) => {
+        if (path === 'open' && lost++ === 0) throw new Error('connection reset')
+        return undefined
+      }
+      await pay()
+      expect(paths()).toEqual(['open', 'open', 'fund'])
+      expect(swapdCalls[1]!.body).toEqual(swapdCalls[0]!.body)
+      await paidOnce()
+    })
+
+    test('the answer, and the look at the Ark server behind it: asked twice, submitted once, no second payment started', async () => {
+      loseReply = (path) => path === 'open' && paths().length === 1
+      const seen = d.extra
+      d.extra = (u, init) => (u.includes('/virtualTxs') && paths().length < 2 ? new Response('', { status: 503 }) : seen(u, init))
+      await pay()
+      expect(paths()).toEqual(['open', 'open', 'fund'])
+      await paidOnce()
+    })
+
+    test('everything, from the accepted submit on → unresolved; the next pass takes the money back, unpaid', async () => {
+      loseReply = (path) => path === 'open'
+      let blind = true
+      const seen = d.extra
+      d.extra = (u, init) => (blind && u.includes('/virtualTxs') ? new Response('', { status: 503 }) : seen(u, init))
+      expect(await failure(pay())).toBeInstanceOf(LnSendUnresolved)
+      expect(paths()).toEqual(['open', 'open', 'open', 'open'])
+      expect(balance()).toBeLessThan(START)
+      blind = false
+      expect((await reconcile()).cancelled).toEqual([row().id])
+      expect(balance()).toBe(START)
+      expect(ln.paid).toBe(0)
+    })
+  })
+
+  describe('an arkswapd that lies', () => {
+    test('“not submitted”, though it was: the Ark server knows better, and the send goes on', async () => {
+      onSwapd = async (path, body) => {
+        if (path !== 'open') return undefined
+        await real.fetch(`${arkswapdUrl()}/v1/swap/send/open`, { method: 'POST', body: JSON.stringify(body) })
+        return refusal(path)
+      }
+      await pay()
+      expect(paths()).toEqual(['open', 'fund'])
+      await paidOnce()
+    })
+
+    test('and the Ark server can’t be asked: no second try, no record thrown away', async () => {
+      onSwapd = async (path, body) => {
+        if (path !== 'open') return undefined
+        await real.fetch(`${arkswapdUrl()}/v1/swap/send/open`, { method: 'POST', body: JSON.stringify(body) })
+        return refusal(path)
+      }
+      let blind = true
+      const seen = d.extra
+      d.extra = (u, init) => (blind && u.includes('/virtualTxs') ? new Response('', { status: 503 }) : seen(u, init))
+      expect(await failure(pay())).toBeInstanceOf(LnSendUnresolved)
+      expect(paths()).not.toContain('init')
+      blind = false
+      await reconcile()
+      expect(row().state).toBe('cancelled')
+      expect(balance()).toBe(START)
+    })
+
+    test('an honest refusal while the Ark server can’t be asked for a moment: asked again, then the other way', async () => {
+      onSwapd = (path) => refusal(path)
+      const seen = d.extra
+      d.extra = (u, init) => (u.includes('/virtualTxs') && paths().length < 2 ? new Response('', { status: 503 }) : seen(u, init))
+      await pay()
+      expect(paths()).toEqual(['open', 'open', 'init', 'fund'])
+      await paidOnce()
+    })
+
+    test('“accepted” without the Ark server’s signature: ours stays here, and the coin is free again in the end', async () => {
+      onSwapd = (path, body) =>
+        path === 'open' ? Response.json({ arkTxid: 'x', finalArkTx: body.arkTx, signedCheckpointTxs: body.checkpoints }) : undefined
+      expect(await failure(pay())).toBeInstanceOf(LnSendUnresolved)
+      expect(d.calls).toEqual([])
+      expect(paths()).toEqual(['open'])
+      temp.db.query('UPDATE offchain_submits SET submitted_at = submitted_at - 700000').run()
+      temp.db.query('UPDATE atomic_swaps SET created_at = created_at - 700000, updated_at = updated_at - 700000').run()
+      await reconcile()
+      expect(row().state).toBe('failed')
+      expect(balance()).toBe(START)
+      onSwapd = () => undefined
+      await pay(another())
+    })
+  })
+
+  test('the push channel down, or an arkswapd without terms: the offer is asked for as before', async () => {
+    terms.onState(false)
+    await pay(another())
+    expect(paths()).toEqual(['init', 'fund'])
+    swapdCalls.length = 0
+    await channelUp()
+    await pay(another())
+    expect(paths()).toEqual(['open', 'fund'])
+  })
+
+  test('four zaps fired together: each opens on the change of the one before, nobody asks for an offer', async () => {
+    const paid = await Promise.all([pay(another()), pay(another()), pay(another()), pay(another())])
+    expect(new Set(paid.map((p) => p.preimage)).size).toBe(4)
+    expect(paths().filter((p) => p === 'open').length).toBe(4)
+    expect(paths()).not.toContain('init')
+    const all = () => new SqliteAtomicSwapRepository(temp.db).list()
+    await until('all booked', () => all().length === 4 && all().every((s) => s.state === 'claimed'))
+    expect(balance()).toBe(START - 4 * 22)
+  })
+
+  describe('/send/open itself', () => {
+    /** A request the wallet really makes, kept from arkswapd. */
+    const request = async () => {
+      let body: Record<string, unknown> | undefined
+      onSwapd = (path, b) => {
+        if (path === 'open') body ??= b
+        throw new Error('connection reset')
+      }
+      await failure(pay())
+      onSwapd = () => undefined
+      return body!
+    }
+    const open = async (body: unknown) => {
+      const res = await real.fetch(`${arkswapdUrl()}/v1/swap/send/open`, { method: 'POST', body: JSON.stringify(body) })
+      expect(res.headers.get('access-control-allow-origin')).toBe('*')
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> }
+    }
+
+    for (const sats of [21, 5_000]) {
+      test(`${sats} sats: anything off about it is refused, with nothing submitted and no row written`, async () => {
+        amount = sats
+        const good = await request()
+        const T = good.refundLocktime as number
+        for (const [bad, why] of [
+          [{ swapId: 'nope' }, 'swapId'],
+          [{ swapId: undefined }, 'swapId'],
+          [{ digest: 'a\nb: c' }, 'digest'],
+          [{ checkpoints: {} }, 'checkpoints'],
+          [{ arkTx: 'xx' }, ''],
+          [{ scriptVersion: 1 }, 'scriptVersion'],
+          [{ feeSats: 0 }, 'the fee is'],
+          [{ feeSats: (good.feeSats as number) + 1 }, 'the fee is'],
+          [{ refundLocktime: T + 1 }, 'on our terms'],
+          [{ refundLocktime: T + 0.5 }, 'refundLocktime'],
+          [{ userPubkey: 'aa'.repeat(32) }, 'on our terms'],
+          [{ invoice: another() }, 'on our terms'],
+        ] as const) {
+          const res = await open({ ...good, ...bad })
+          expect(res).toMatchObject({ status: 400, body: { refused: true, error: expect.stringContaining(why) } })
+        }
+        expect(d.calls).toEqual([])
+        expect(store.get(good.swapId as string)).toBeUndefined()
+        expect((await open(good)).status).toBe(200)
+        expect(store.get(good.swapId as string)).toMatchObject({ state: 'init', amount: sats })
+      })
+    }
+
+    test('a funding short of the price is refused', async () => {
+      amount = 5_000
+      knobs().sendFeePercent = 0 // so that the fee can't give it away
+      await newTerms((t) => t.feePercent === 0)
+      const good = await request()
+      const lnd = (send as unknown as { d: { lnd: { decodeInvoice: (i: string) => Promise<object> } } }).d.lnd
+      const was = lnd.decodeInvoice
+      lnd.decodeInvoice = async (i) => ({ ...(await was(i)), valueSat: 5_001 })
+      expect(await open(good)).toMatchObject({ status: 400, body: { refused: true, error: 'funding 5000 < amount 5001 + fee 0' } })
+    })
+
+    test('the same request twice is one swap: passed on both times, and the Ark server says duplicate', async () => {
+      const good = await request()
+      const [a, b] = await Promise.all([open(good), open(good)])
+      expect([a, b].map((r) => r.status).sort()).toEqual([200, 400])
+      const second = a.status === 400 ? a : b
+      expect(second.body.refused).toBeUndefined()
+      expect(second.body.message).toContain('duplicated offchain tx')
+      // once the swap has gone further it is refused here
+      store.transition(good.swapId as string, 'init', 'cancelled')
+      expect(await open(good)).toMatchObject({ status: 400, body: { refused: true } })
+    })
+
+    test('no answer from the Ark server is not a refusal: it may still take the tx', async () => {
+      const good = await request()
+      for (const silence of ['the request', 'the answer'] as const) {
+        const seen = d.extra
+        if (silence === 'the request') {
+          d.extra = (u, init) => {
+            if (u.endsWith('/v1/tx/submit')) throw new Error('connection reset')
+            return seen(u, init)
+          }
+        } else d.loseSubmitReplies = 1
+        const res = await open(good)
+        expect(res.status).toBe(502)
+        expect(res.body.refused).toBeUndefined()
+        d.extra = seen
+      }
+    })
+
+    test('an id some other swap has: refused, that one untouched', async () => {
+      const good = await request()
+      store.create({ id: good.swapId as string, direction: 'send', paymentHash: 'cc'.repeat(32), amount: 1, refundLocktime: 1, userPubkey: 'bb'.repeat(32), scriptVersion: 2 })
+      expect(await open(good)).toMatchObject({ status: 400, body: { refused: true } })
+      expect(d.calls).toEqual([])
+      expect(store.get(good.swapId as string)!.paymentHash).toBe('cc'.repeat(32))
+    })
+
+    test('two minutes either side of our T, no more', async () => {
+      const good = await request()
+      const realNow = Date.now
+      try {
+        for (const [ms, ok] of [[-125_000, false], [125_000, false], [115_000, true]] as const) {
+          Date.now = () => realNow() + ms
+          expect((await open(good)).body.refused).toBe(ok ? undefined : true)
+        }
+      } finally {
+        Date.now = realNow
+      }
+    })
+
+    test('the payment’s CLTV limit is our window’s, however far out its T', async () => {
+      knobs().sendWindowSecs = 324_590 // a T two minutes further out crosses into one more block
+      await newTerms((t) => t.windowSecs === 324_590)
+      const real = terms.current
+      terms = { ...terms, current: () => ({ ...real()!, nowSecs: real()!.nowSecs + 110 }) }
+      const limits: number[] = []
+      const lnd = (send as unknown as { d: { lnd: { sendPayment: (i: string, o: { cltvLimit: number }) => Promise<PayResult> } } }).d.lnd
+      const was = lnd.sendPayment
+      lnd.sendPayment = (i, o) => {
+        limits.push(o.cltvLimit)
+        return was(i, o)
+      }
+      await pay()
+      expect(paths()).toEqual(['open', 'fund'])
+      expect(limits).toEqual([Math.floor((324_590 - 600) / 600)])
+    })
+  })
+})
 
 describe('/send/fund waiting for the coin', () => {
   /** arkswapd's clock and its waits run together, so five seconds pass in none. */

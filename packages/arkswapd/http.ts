@@ -1,6 +1,7 @@
 import type { ReceiveService } from './api/receive.ts'
 import type { SendService } from './api/send.ts'
-import { HttpError } from './api/http_error.ts'
+import { HttpError, NotSubmitted } from './api/http_error.ts'
+import type { SendTerms } from 'arkswap-core'
 import type { ArkswapdConfig } from './config.ts'
 import { LndError } from './lnd/client.ts'
 import type { Logger } from './log.ts'
@@ -39,6 +40,8 @@ const preflight = () =>
 export interface SwapInfo {
   network: string
   arkSignerPubkey: string
+  /** What lets a wallet use /send/open. */
+  send?: SendTerms
 }
 
 export interface Api {
@@ -60,23 +63,29 @@ const PREFIX = '/v1/swap'
 // All a caller learns: what is wrong inside (and at which address) is the log's.
 const UNAVAILABLE = 'Lightning is unavailable right now'
 
+/** On an error of /send/open: nothing went to arkd. Without it the wallet has to assume something did. */
+const REFUSED = { refused: true }
+
 // Errors keep the Boltz fork's shape: `{ error }`, 400 unless the handler says
 // otherwise (503 = the LN outcome is unknown, poll the status endpoint).
 const handle =
   (log: Logger, fn: (req: Request) => Promise<unknown> | unknown) =>
   async (req: Request): Promise<Response> => {
     try {
-      return json(await fn(req))
-    } catch (e) {
+      const answer = await fn(req)
+      return answer instanceof Response ? answer : json(answer)
+    } catch (thrown) {
+      const e = thrown instanceof NotSubmitted ? thrown.cause : thrown
+      const refused = thrown instanceof NotSubmitted ? REFUSED : {}
       const message = e instanceof Error ? e.message : String(e)
       if (e instanceof LndError && e.unreachable) {
         log.warn(`${req.method} ${new URL(req.url).pathname}: ${message}`)
-        return json({ error: UNAVAILABLE }, 503)
+        return json({ error: UNAVAILABLE, ...refused }, 503)
       }
       const status = e instanceof HttpError ? e.status : 400
       if (status >= 500) log.warn(`${req.method} ${new URL(req.url).pathname}: ${message}`)
       else log.debug(`${req.method} ${new URL(req.url).pathname}: ${message}`)
-      return json({ error: message }, status)
+      return json({ error: message, ...refused }, status)
     }
   }
 
@@ -98,12 +107,20 @@ export const startHttp = (config: ArkswapdConfig, log: Logger, api?: Api) => {
   }
   const available = api?.available ?? (() => true)
   const newBusiness = (fn: (req: Request) => Response | Promise<Response>) => (req: Request) =>
-    available() ? fn(req) : json({ error: UNAVAILABLE }, 503)
+    available() ? fn(req) : json({ error: UNAVAILABLE, ...REFUSED }, 503)
   const info = api?.info
   if (info) routes[`${PREFIX}/info`] = { GET: handle(log, () => info()) }
   const send = api?.send
   if (send) {
     routes[`${PREFIX}/send/init`] = { POST: newBusiness(handle(log, async (r) => send.init(await body(r)))) }
+    routes[`${PREFIX}/send/open`] = {
+      POST: newBusiness(
+        handle(log, async (r) => {
+          const { status, text } = await send.open(await body(r).catch((e: Error) => { throw new NotSubmitted(e) }))
+          return new Response(text, { status, headers: { 'content-type': 'application/json', ...CORS } })
+        }),
+      ),
+    }
     routes[`${PREFIX}/send/fund`] = { POST: handle(log, async (r) => send.fund(await body(r))) }
     routes[`${PREFIX}/send/cancel`] = { POST: handle(log, async (r) => send.cancel(await body(r))) }
     routes[`${PREFIX}/send/status`] = { GET: handle(log, (r) => send.status(query(r))) }

@@ -1,4 +1,5 @@
 import type { RelativeTimelock } from '@arkade-os/sdk'
+import { sendFeeSats } from './fees'
 import { SwapDirection } from './params'
 import { ripemd160, type ScriptVersion } from './script'
 import { VhtlcScript } from './vhtlc_script'
@@ -134,6 +135,38 @@ export function sendTimeouts(
     refundDelaySecs: noReceiver,
     refundNoReceiverDelaySecs: noReceiver,
   }
+}
+
+/** What arkswapd serves of its sends (`/v1/swap/info`): with it a wallet works out the offer itself, unasked. */
+export interface SendTerms {
+  /** arkswapd's x-only Ark key (hex), the claimer in every send. */
+  pubkey: string
+  scriptVersion: number
+  feePercent: number
+  /** T = now + this, when no route was measured. */
+  windowSecs: number
+  payMarginSecs: number
+  blockTimeSecs: number
+  /** arkswapd's clock (unix seconds) as it answered: T is judged by it. */
+  nowSecs: number
+}
+
+export interface SendOffer {
+  /** T */
+  refundLocktime: number
+  feeSats: number
+  /** Set for the VHTLC (usesVhtlc), absent for the 4-leaf. */
+  vhtlc?: VhtlcDelays
+}
+
+/** The terms a send of `amount` gets. One computation for both ends: a wallet that opens a send unasked must arrive at arkswapd's. */
+export function sendOffer(
+  p: VhtlcPolicy,
+  a: Pick<SendTerms, 'feePercent' | 'windowSecs' | 'payMarginSecs' | 'blockTimeSecs' | 'nowSecs'> & { amount: number; dust: number },
+): SendOffer {
+  const feeSats = sendFeeSats(a.amount, a.feePercent)
+  const { refundLocktime, ...vhtlc } = sendTimeouts(p, a)
+  return { refundLocktime, feeSats, ...(usesVhtlc(SwapDirection.Send, a.amount, feeSats, a.dust) ? { vhtlc } : {}) }
 }
 
 /**
