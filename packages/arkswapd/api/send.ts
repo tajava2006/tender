@@ -10,6 +10,7 @@ import {
   finishClaim,
   isVhtlcScript,
   policyFor,
+  presignCancel,
   receivePreimageHorizon,
   sendFeeSats,
   sendTimeouts,
@@ -60,6 +61,14 @@ const timelockType = (v: bigint): 'seconds' | 'blocks' => (v >= 512n ? 'seconds'
 export const routingFeeLimitSat = (amountSat: number): number => Math.max(Math.ceil(amountSat * 0.0035), 121)
 
 
+/**
+ * How long /send/fund waits for the funding to show up. A wallet tells us of it
+ * as it sends the finalize, so the coin is about one of its round trips to arkd
+ * away. Bounded in number too: a request held open costs its caller nothing.
+ */
+const FUNDING_WAIT_MS = 5_000
+const MAX_FUNDING_WAITERS = 32
+
 const CANCELLABLE: readonly ServerSendState[] = ['init', 'funded', 'ln_inflight', 'failed', 'refund_wait']
 
 export interface SendDeps {
@@ -73,6 +82,8 @@ export interface SendDeps {
 }
 
 export class SendService {
+  private fundingWaiters = 0
+
   constructor(private readonly d: SendDeps) {}
 
   private get windowCfg() {
@@ -279,10 +290,12 @@ export class SendService {
 
     const ctx = await this.context(swap)
     // Verify-before-act: arkd's indexer says where the funding is, not the client.
-    const atShared = await getAllNormalizedVtxos(signer.indexer, [hex.encode(ctx.script.pkScript)], { spendableOnly: true })
-    const funding = atShared.find((v) =>
-      fundingOutpoint !== undefined ? `${v.txid}:${v.vout}` === fundingOutpoint : v.value >= swap.amount,
-    )
+    const funding = await this.awaitFunding(async () => {
+      const atShared = await getAllNormalizedVtxos(signer.indexer, [hex.encode(ctx.script.pkScript)], { spendableOnly: true })
+      return atShared.find((v) =>
+        fundingOutpoint !== undefined ? `${v.txid}:${v.vout}` === fundingOutpoint : v.value >= swap.amount,
+      )
+    })
     if (!funding) throw badRequest(`no funding vtxo at the shared script for swap ${swapId}`)
     const V = funding.value
     if (V < swap.amount + swap.feeSats) throw badRequest(`funding ${V} < amount ${swap.amount} + fee ${swap.feeSats}`)
@@ -330,6 +343,24 @@ export class SendService {
     }
     const claimTxid = await this.claim(store.get(swapId)!, shared, outputs, ctx.unroll, presig ?? null, pay.preimage)
     return { status: 'claimed', preimage: pay.preimage, claimTxid }
+  }
+
+  /** `look` until it finds the coin, for up to FUNDING_WAIT_MS; just once when too many are waiting already. */
+  private async awaitFunding<T>(look: () => Promise<T | undefined>): Promise<T | undefined> {
+    const first = await look()
+    if (first !== undefined || this.fundingWaiters >= MAX_FUNDING_WAITERS) return first
+    this.fundingWaiters++
+    try {
+      const giveUp = Date.now() + FUNDING_WAIT_MS
+      for (let wait = 50; Date.now() < giveUp; wait = Math.min(250, wait * 2)) {
+        await new Promise((r) => setTimeout(r, wait))
+        const found = await look()
+        if (found !== undefined) return found
+      }
+      return undefined
+    } finally {
+      this.fundingWaiters--
+    }
   }
 
   private async claim(
@@ -398,27 +429,41 @@ export class SendService {
     }
   }
 
+  /**
+   * The cooperative cancel: our half of a tx that hands the whole funding back.
+   * With `signOnly` we return our two signatures and the funder submits — it
+   * keeps its own until the server has signed (F46). A wallet from before that
+   * sends its half (`presigs`) and we submit.
+   */
   async cancel(body: unknown) {
     const args = validateArgs(body, [
       { name: 'swapId', type: 'string' },
       { name: 'fundingOutpoint', type: 'string' },
       { name: 'outputs', type: 'object' },
-      { name: 'presigs', type: 'object' },
+      { name: 'presigs', type: 'object', optional: true },
+      { name: 'signOnly', type: 'boolean', optional: true },
     ])
     const swapId = args.swapId as string
+    const signOnly = args.signOnly === true
+    if (!signOnly && args.presigs === undefined) throw badRequest('undefined parameter: presigs')
     const outputs = args.outputs as { script: string; amount: number }[]
     if (!Array.isArray(outputs) || outputs.length === 0) throw badRequest('outputs must be a non-empty array')
 
     const swap = this.d.store.get(swapId)
     if (!swap || swap.direction !== 'send') throw badRequest(`unknown send swap ${swapId}`)
-    if (!CANCELLABLE.includes(swap.state as ServerSendState)) {
+    // Signing again after `cancelled` is how a funder whose answer got lost, or
+    // whose submit was cut off, finishes: the row can't be paid any more, and
+    // whatever outputs it names, only its own signature moves the coin.
+    const cancellable = (state: string): boolean =>
+      CANCELLABLE.includes(state as ServerSendState) || (signOnly && state === 'cancelled')
+    if (!cancellable(swap.state)) {
       return { status: swap.state, error: `swap is ${swap.state} — not cancellable` }
     }
     const release = this.d.locks.tryAcquire(swapId)
     if (!release) return { status: 'refused', error: 'a fund or cancel for this swap is in flight' }
     try {
       const fresh = this.d.store.get(swapId)!
-      if (!CANCELLABLE.includes(fresh.state as ServerSendState)) {
+      if (!cancellable(fresh.state)) {
         return { status: fresh.state, error: `swap is ${fresh.state} — not cancellable` }
       }
       const verdict = await lnPaymentIsDead(this.d.lnd, fresh.paymentHash)
@@ -431,7 +476,9 @@ export class SendService {
       const ctx = await this.context(fresh)
       const [txid, voutStr] = String(args.fundingOutpoint).split(':')
       const vout = Number(voutStr)
-      const atShared = await getAllNormalizedVtxos(this.d.signer.indexer, [hex.encode(ctx.script.pkScript)], { spendableOnly: true })
+      // signOnly: spent too. arkd marks the coin spent when it takes the cancel, and
+      // one cut off before its finalize needs our signature once more.
+      const atShared = await getAllNormalizedVtxos(this.d.signer.indexer, [hex.encode(ctx.script.pkScript)], signOnly ? {} : { spendableOnly: true })
       const funding = atShared.find((v) => v.txid === txid && v.vout === vout)
       if (!funding) throw badRequest(`no spendable funding vtxo at the shared script for swap ${swapId}`)
 
@@ -443,6 +490,15 @@ export class SendService {
       if (total !== funding.value) throw badRequest(`cancel outputs sum ${total} != shared value ${funding.value}`)
 
       const shared: SharedVtxo = { txid: txid!, vout, value: funding.value, script: ctx.script }
+      if (signOnly) {
+        // The row first: once our half is out, this swap must never be paid.
+        if (fresh.state !== 'cancelled') {
+          if (!this.d.store.transition(swapId, fresh.state, 'cancelled')) throw new Error(`send ${swapId} moved while its cancel was being signed`)
+          this.d.emit(swapId, 'cancelled')
+          this.d.log.info(`send ${swapId}: cancelled — signing ${funding.value} sats back to the funder`)
+        }
+        return { status: 'cancelled', cosig: await presignCancel(shared, outs, ctx.unroll, this.d.signer.identity) }
+      }
       const cancelTxid = await finishCancel(shared, outs, ctx.unroll, args.presigs as AtomicPresig, this.d.signer.identity, this.d.signer)
       this.d.store.transition(swapId, fresh.state, 'cancelled')
       this.d.emit(swapId, 'cancelled')

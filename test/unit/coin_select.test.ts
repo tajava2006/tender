@@ -149,6 +149,28 @@ describe('selectSpendInputs — boundaries', () => {
 // SM-90: the atomic send funds with { target: a + fee, changeDust: dust }. Its
 // claim split then pays a + fee and returns the rest, so the rest must be 0 or
 // a real coin.
+describe('selectSpendInputs — written-off coins first', () => {
+  const pick = (coins: Coin[], target: number): number[] => ids(selectSpendInputs(coins, { target, changeDust: DUST, exitCostOf }))
+  const change = (v = 330): Coin => coin(v, 2_000)
+
+  test('coins not worth their exit pay together before one that is gets touched', () => {
+    expect(pick([coin(50_000, 200), change(), change(), change()], 22)).toEqual([330, 330])
+  })
+
+  test('smallest first: the change of earlier zaps is what goes', () => {
+    expect(pick([change(900), change(330), change(400)], 22)).toEqual([330, 400])
+  })
+
+  test('four at most: past that, one good coin', () => {
+    expect(pick([coin(50_000, 200), ...Array.from({ length: 9 }, () => change())], 1_000)).toEqual([50_000])
+    expect(pick([coin(50_000, 200), ...Array.from({ length: 9 }, () => change())], 980)).toEqual([330, 330, 330, 330])
+  })
+
+  test('nor when they can only cover it by leaving 1..dust−1 behind', () => {
+    expect(pick([coin(50_000, 200), change(400)], 200)).toEqual([50_000])
+  })
+})
+
 describe('selectSpendInputs — atomic send funding', () => {
   const fund = (coins: Coin[], a: number, fee: number): number[] =>
     ids(selectSpendInputs(coins, { target: a + fee, changeDust: DUST, exitCostOf }))

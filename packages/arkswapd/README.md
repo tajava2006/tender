@@ -83,8 +83,8 @@ refused with "update the wallet" before anything is minted or funded.
 | endpoint | does |
 |---|---|
 | `POST /v1/swap/send/init` `{invoice, userPubkey, scriptVersion}` | `{swapId, boltzPubkey, refundLocktime, exitDelay, boltzScriptDelay, feeSats, dust, vtxoMin, script, scriptVersion, vhtlc?}`. `script` is `vhtlc` (dust+) or `4leaf`; a VHTLC comes with its three CSV delays. T is sized from a route measurement, capped by `sendWindowSecs` — except for one of our own receive invoices (below). Calling it again for an unfunded invoice returns the same swap. An own invoice that is no longer payable (paid, being paid, expired) is refused here, before anything is funded |
-| `POST …/send/fund` `{swapId, presigs?, fundingOutpoint?}` | Finds the funding through arkd's indexer, verifies it (and the presigs — a VHTLC has none), pays, then claims. Returns `{status:'claimed', preimage, claimTxid}` or `{status:'failed', error}` |
-| `POST …/send/cancel` `{swapId, fundingOutpoint, outputs, presigs}` | Co-signs the funder's unwind, only when the cancel gate says the payment is dead. Otherwise `{status:'refused', error}` |
+| `POST …/send/fund` `{swapId, presigs?, fundingOutpoint?}` | Finds the funding through arkd's indexer — for up to 5 s, since the wallet calls this while its finalize is still on the way (at most 32 requests wait at once; past that it looks once) — verifies it (and the presigs — a VHTLC has none), pays, then claims. Returns `{status:'claimed', preimage, claimTxid}` or `{status:'failed', error}` |
+| `POST …/send/cancel` `{swapId, fundingOutpoint, outputs, signOnly: true}` | Our two signatures on the funder's unwind, only when the cancel gate says the payment is dead: `{status:'cancelled', cosig}`. The funder submits it. The swap is closed before they are returned, and asking again returns them again. Otherwise `{status:'refused', error}`. A wallet from before `signOnly` sends `presigs` instead, and we submit: `{status:'cancelled', cancelTxid}` |
 | `GET …/send/status?swapId=` | `{state, preimage?}` |
 | `GET …/send/fees` | `{feePercent}` — the fee rule (`feeSats = ceil(a × feePercent / 100)`, frozen per swap at init), so a client can price a send before init. arkswapd pays the routing out of it |
 
@@ -113,7 +113,9 @@ Where this differs from the fork:
 
 Once the payer's HTLC is held, arkswapd funds the shared vtxo from its float.
 It spends coins whole, ascending, and adopts a coin already on the shared
-script after a crash (F15). Then it presigns the claim. Detection is a
+script after a crash (F15). The tx is on the row (`funding_tx`) before it goes
+out, so one that arkd accepted and we never finalized is finished rather than
+funded again. Then it presigns the claim. Detection is a
 subscription (fast path); the resume pass (`resumeInvoiceIssued`) covers
 restarts (F14).
 

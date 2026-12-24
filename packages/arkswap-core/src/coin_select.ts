@@ -34,13 +34,22 @@
 //
 // And merging a net-negative coin into a positive one destroys exactly
 // |n| = c − v extra — the pool is forced to pay that coin's exit cost to reach
-// its value. Hence step 2: when a merge is unavoidable, leave the written-off
+// its value. Hence step 3: when a merge is unavoidable, leave the written-off
 // coins OUT of it.
+//
+// Merging written-off coins with EACH OTHER is the opposite case: none of them
+// has anything left to lose, so it costs nothing and keeps the worthwhile coins
+// untouched. Hence step 1. It is also what keeps a wallet that zaps from filling
+// up with dust: a sub-dust send locks only a + fee + dust and gets a 330-sat
+// coin back, too small to pay the next one alone.
 //
 // The SDK's own selector sorts (batch expiry asc, value DESC), i.e. it reaches
 // for the biggest coin first. Under a two-coin hot/cold wallet that means every
 // send dirties the cold coin — the exact opposite of concentrating wear on one
 // pocket, which is why the spend paths select explicitly instead.
+
+/** How many written-off coins step 1 may gather: each is one more checkpoint to sign and send. */
+const MAX_WRITTEN_OFF_INPUTS = 4
 
 export interface SelectionCoin {
   txid: string
@@ -58,19 +67,21 @@ export interface SelectOptions<T extends SelectionCoin> {
    * whole-input spends that leave no change (atomic sub-dust funding).
    */
   changeDust?: number
-  /** Exit cost (sats) at the reference rate. Unknown ⇒ 0; see exit/cost_oracle.ts. */
+  /** Exit cost (sats) at the reference rate. Unknown ⇒ the least any coin costs; see src/exit/cost_oracle.ts. */
   exitCostOf: (coin: T) => number
 }
 
 /**
  * Pick inputs covering `target`, minimizing destroyed exit value.
  *
- *   1. a single coin that covers it → the one with the lowest n = v − c
+ *   1. up to MAX_WRITTEN_OFF_INPUTS written-off coins (n ≤ 0), smallest first,
+ *      if they cover it without a coin whose exit is still worth its cost
+ *   2. a single coin that covers it → the one with the lowest n = v − c
  *      (ties: the smaller coin, so wear keeps landing on the same pocket)
- *   2. otherwise merge, but only across coins that are still worth something
+ *   3. otherwise merge, but only across coins that are still worth something
  *      (n > 0), cheapest chain first — every written-off coin dragged into a
  *      merge costs the pool its own exit cost
- *   3. only if that cannot cover it, merge everything
+ *   4. only if that cannot cover it, merge everything
  *
  * Returns [] when the whole pool cannot cover `target`. Deterministic: every
  * ordering is fully broken down to (txid, vout).
@@ -86,6 +97,23 @@ export function selectSpendInputs<T extends SelectionCoin>(coins: T[], opts: Sel
   const net = (c: T): number => Math.max(0, c.value - exitCostOf(c))
   const outpoint = (c: T): string => `${c.txid}:${c.vout}`
 
+  const accumulate = (pool: T[]): T[] | undefined => {
+    const picked: T[] = []
+    let sum = 0
+    for (const c of pool) {
+      picked.push(c)
+      sum += c.value
+      if (covers(sum)) return picked
+    }
+    return undefined
+  }
+
+  const writtenOff = coins
+    .filter((c) => net(c) === 0)
+    .sort((a, b) => a.value - b.value || outpoint(a).localeCompare(outpoint(b)))
+  const free = accumulate(writtenOff.slice(0, MAX_WRITTEN_OFF_INPUTS))
+  if (free) return free
+
   const singles = coins.filter((c) => covers(c.value))
   if (singles.length > 0) {
     return [
@@ -100,17 +128,6 @@ export function selectSpendInputs<T extends SelectionCoin>(coins: T[], opts: Sel
   // bigger first among equals so a forced merge takes the fewest inputs.
   const byChainThenSize = (a: T, b: T): number =>
     exitCostOf(a) - exitCostOf(b) || b.value - a.value || outpoint(a).localeCompare(outpoint(b))
-
-  const accumulate = (pool: T[]): T[] | undefined => {
-    const picked: T[] = []
-    let sum = 0
-    for (const c of pool) {
-      picked.push(c)
-      sum += c.value
-      if (covers(sum)) return picked
-    }
-    return undefined
-  }
 
   const worthKeeping = coins.filter((c) => net(c) > 0).sort(byChainThenSize)
   return accumulate(worthKeeping) ?? accumulate([...coins].sort(byChainThenSize)) ?? []

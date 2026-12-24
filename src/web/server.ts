@@ -16,7 +16,7 @@ import {
   getServerRow,
 } from '../server_config'
 import { copyImage, ImportError, looksLikeSqlite, prepareImage } from '../import'
-import { sendLightning, type LightningRails } from '../ln_send'
+import { LnSendUnresolved, sendLightning, type LightningRails } from '../ln_send'
 import {
   claimWebLnSend,
   failWebLn,
@@ -127,6 +127,7 @@ import {
   markOffboardFailed,
   markOffboardSettled,
 } from '../offboards'
+import { SubmitUnresolved } from '../submits'
 import { sendSelected, splitHotPocket } from '../wallet_spend'
 import { settleRebuilt, startRefresh, type IntentTap, type RefreshOutcome, type SettleOutcome } from '../refresh'
 import { isNotYetDue, offersEarlyRefresh, quoteEarlyRefresh, type EarlyRefreshQuote } from 'arkswap-core'
@@ -1519,8 +1520,8 @@ export function createWebApp(deps: WebServerDeps): WebApp {
               return sendError('lightning', `invalid invoice: ${errMsg(err)}`)
             }
             // Ledger row before the await (can take minutes) so an in-flight
-            // send is visible on /history; a restart mid-send terminalizes it
-            // via sweepInterruptedWebSends (the swap itself resumes safely).
+            // send is visible on /history; if the await never settles it (a
+            // restart, an unresolved outcome) the swap row does.
             const claim = claimWebLnSend(db, {
               paymentHash: decoded.paymentHash,
               amountMsat: (decoded.amountSats ?? 0) * 1000,
@@ -1567,6 +1568,16 @@ export function createWebApp(deps: WebServerDeps): WebApp {
                 }),
               )
             } catch (err) {
+              // Still open: the row stays pending and follows its swap (syncHistoryFromSources).
+              if (err instanceof LnSendUnresolved) {
+                return htmlResponse(
+                  sendResultView({
+                    label: 'lightning',
+                    ok: 'pending',
+                    detail: `${errMsg(err)}\nDon't pay this invoice again — the outcome lands on History and Swaps.`,
+                  }),
+                )
+              }
               failWebLn(db, decoded.paymentHash, errMsg(err))
               return htmlResponse(
                 sendResultView({ label: 'lightning', ok: false, detail: errMsg(err) }),
@@ -1590,6 +1601,16 @@ export function createWebApp(deps: WebServerDeps): WebApp {
                 sendResultView({ label: 'ark', ok: true, detail: `arkTxid ${txid}` }),
               )
             } catch (err) {
+              if (err instanceof SubmitUnresolved) {
+                recordArkSend(db, { amountSats: amount, destination, txid: err.arkTxid, pending: true })
+                return htmlResponse(
+                  sendResultView({
+                    label: 'ark',
+                    ok: 'pending',
+                    detail: `${errMsg(err)}\narkTxid ${err.arkTxid}\nDon't send it again — the outcome lands on History.`,
+                  }),
+                )
+              }
               recordArkSend(db, { amountSats: amount, destination, error: errMsg(err) })
               return htmlResponse(
                 sendResultView({ label: 'ark', ok: false, detail: errMsg(err) }),

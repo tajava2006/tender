@@ -160,7 +160,7 @@ export const INVOICE_2000_SAT =
  * branch selection (ln_send's sub-dust cutoff) can be driven with realistic
  * bolt11 strings. 210n = 21 sats; no amount decodes as 0.
  */
-const reAmount = (hrp: string): string =>
+export const reAmount = (hrp: string): string =>
   bech32.encode(hrp, bech32.decode(INVOICE_2000_SAT as never, false).words, false)
 export const INVOICE_21_SAT = reAmount('lnbc210n')
 export const INVOICE_328_SAT = reAmount('lnbc3280n')

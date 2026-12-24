@@ -2,7 +2,17 @@
 // (send.ts / receive.ts). Bridge-only (NOT vendored to arkswapd) — kept here so
 // the two flows don't each carry their own copy.
 
-/** POST JSON to arkswapd; throws with status + body on a non-2xx. */
+/** arkswapd answered, with a refusal. */
+export class HttpStatusError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+/** POST JSON to arkswapd; throws HttpStatusError (status + body) on a non-2xx. */
 export async function postJson<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
@@ -10,7 +20,7 @@ export async function postJson<T>(url: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   })
   if (!res.ok) {
-    throw new Error(`${url} -> ${res.status}: ${await res.text().catch(() => '')}`)
+    throw new HttpStatusError(res.status, `${url} -> ${res.status}: ${await res.text().catch(() => '')}`)
   }
   return (await res.json()) as T
 }

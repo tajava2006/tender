@@ -287,8 +287,9 @@ point only adds its own bookkeeping.
    every request before the reply is a round trip through the operator's
    tunnel, so the path keeps them few: the server params (kept a minute by
    the wallet's provider, `src/wallet.ts`), the offer and our coins are read
-   together, and the vault capture of the swap output runs
-   beside the hand-off to arkswapd instead of in front of it.
+   together, the hand-off to arkswapd leaves beside the funding's finalize
+   (SEND_DESIGN §6c), and the vault capture of the swap output runs behind
+   both.
 5. On success: `fees_paid_msat = paidMsat − invoiceMsat`, `amount_msat`
    stays the nominal, and `connections.spent_msat` gains `paidMsat` in the
    same sqlite transaction (`settleOutgoing`, `src/ln_ledger.ts`). On an

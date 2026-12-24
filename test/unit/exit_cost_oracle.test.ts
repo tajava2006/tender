@@ -96,16 +96,21 @@ describe('makeExitCostOracle', () => {
     expect(oracle(VTXO)).toBe(first)
   })
 
-  test('an unpriceable coin reads as 0 — "assume pristine", never a throw', () => {
+  test('an unpriceable coin costs the least any coin does — "assume pristine", never a throw', () => {
     // No vault row at all: the send path must not care. Treating it as clean
     // just means the policy prefers to spend something it HAS priced.
-    const oracle = makeExitCostOracle(db)
-    expect(oracle({ txid: fakeTxid(0x51), vout: 0 })).toBe(0)
+    const least = makeExitCostOracle(db)({ txid: fakeTxid(0x51), vout: 0 })
+    plantChain([{ txid: fakeTxid(0x52), type: ChainTxType.ARK }])
+    expect(least).toBeLessThan(makeExitCostOracle(db)(VTXO))
+    // but more than the 330 sats a sub-dust send gets back, so the next send uses those
+    expect(least).toBeGreaterThan(660)
+    expect(least).toBeLessThan(1_000)
   })
 
-  test('a corrupt proof row degrades to 0 instead of breaking the send', () => {
+  test('a corrupt proof row is as good as none, and does not break the send', () => {
+    const least = makeExitCostOracle(db)({ txid: fakeTxid(0x51), vout: 0 })
     plantChain([{ txid: fakeTxid(0x61), type: ChainTxType.ARK }])
     db.query('UPDATE exit_proof_txs SET psbt_base64 = ?').run('not-a-psbt')
-    expect(makeExitCostOracle(db)(VTXO)).toBe(0)
+    expect(makeExitCostOracle(db)(VTXO)).toBe(least)
   })
 })

@@ -527,6 +527,27 @@ const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 11,
+    description: 'offchain txs handed to the Ark server (src/submits.ts)',
+    // Written before the submit leaves. The server marks the inputs spent when
+    // it takes the tx and creates the outputs only at finalize, so a send cut
+    // off in between has its money in neither place, and its coins were picked
+    // for it: without the tx itself nothing can finish it. Kept past finalize
+    // until the exit vault holds the same proof.
+    sql: `
+      CREATE TABLE offchain_submits (
+        ark_txid          TEXT    PRIMARY KEY,
+        ark_tx            TEXT    NOT NULL,   -- base64 PSBT as submitted, our signatures on it
+        checkpoints       TEXT    NOT NULL,   -- JSON [base64 PSBT] as submitted, without our signature
+        server_ark_tx     TEXT,               -- the ark tx with the server's signature, once it answered
+        final_checkpoints TEXT,               -- JSON [base64 PSBT], both signatures; written before they leave
+        state             TEXT    NOT NULL,   -- 'open' | 'finalized' | 'closed' (the server can never finish it)
+        submitted_at      INTEGER NOT NULL    -- unix milliseconds, of the latest submit
+      );
+      CREATE INDEX idx_offchain_submits_state ON offchain_submits(state);
+    `,
+  },
 ]
 
 /**

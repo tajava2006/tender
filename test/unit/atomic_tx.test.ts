@@ -108,7 +108,7 @@ describe('presign + verify-before-act', () => {
     }
     const flipped = (b64: string) => withSigs(b64, sigsOf(b64).map(([k, sig]) => [k, sig.map((b, i) => (i === 40 ? b ^ 1 : b))]))
     for (const part of ['arkTx', 'checkpoint'] as const) {
-      const wrong = new RegExp(`F ${part} presig does not verify`)
+      const wrong = new RegExp(`${part} presig does not verify`)
       expect(() => verifyPresig(shared, outputs, unroll, { ...good, [part]: flipped(good[part]) }, fXOnly)).toThrow(wrong)
       // a real signature of the funder's, over another coin's tx
       expect(() => verifyPresig(shared, outputs, unroll, { ...good, [part]: withSigs(good[part], sigsOf(other[part])) }, fXOnly)).toThrow(wrong)

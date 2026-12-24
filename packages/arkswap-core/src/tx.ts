@@ -15,7 +15,7 @@ import {
   type TapLeafScript,
 } from '@arkade-os/sdk'
 import type { ArkAddress } from '@arkade-os/sdk'
-import { funderKey, roleLeaves, type SwapScript } from './swap_script'
+import { claimerKey, funderKey, roleLeaves, type SwapScript } from './swap_script'
 import type { AtomicOutput } from './split'
 
 // Deterministic tx builders + presign for the atomic sub-dust protocol
@@ -63,7 +63,7 @@ export interface ArkServer {
 }
 
 /** Waits between finalize attempts. Finalizing twice is harmless: arkd answers a finalized tx with OK. */
-const FINALIZE_RETRY_MS = [500, 1_500, 4_000]
+export const FINALIZE_RETRY_MS = [500, 1_500, 4_000]
 
 /** Put the signatures `from` carries on `to`, for the keys `to` has none from yet. */
 function takeSigs(from: Transaction, to: Transaction): void {
@@ -98,6 +98,62 @@ function completed(ours: Transaction, theirs: Transaction[]): Transaction {
   return tx
 }
 
+/** Whether every key the leaves name has signed. */
+export function isFullySigned(tx: Transaction): boolean {
+  try {
+    assertFullySigned(tx)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The server's co-signed copies of an offchain tx, read back by txid: how a
+ * spend that was cut off learns what became of it. undefined when the server
+ * did not take the tx — it doesn't know it, or keeps it as refused, which it
+ * serves without its signature. Throws when it can't be asked.
+ */
+export async function acceptedCopies(
+  indexer: ArkServer['indexer'],
+  arkTx: Transaction,
+  checkpoints: Transaction[],
+): Promise<{ arkTx: Transaction; checkpoints: Transaction[] } | undefined> {
+  const { txs } = await indexer.getVirtualTxs([arkTx.id, ...checkpoints.map((c) => c.id)])
+  const theirs = txs.map(decodePsbt)
+  const served = checkpoints.map((c) => theirs.find((t) => t.id === c.id))
+  if (!served.every((c) => c !== undefined)) return undefined
+  try {
+    return { arkTx: completed(arkTx, theirs), checkpoints: served }
+  } catch {
+    return undefined
+  }
+}
+
+/** The half after acceptance: our checkpoint signature, on top of the server's, and finalize. */
+async function signAndFinalize(
+  server: ArkServer,
+  arkTxid: string,
+  checkpoints: Transaction[],
+  signCheckpoint: (checkpoint: Transaction) => Promise<Transaction>,
+  theirs: Transaction[],
+): Promise<void> {
+  const final: string[] = []
+  for (const checkpoint of checkpoints) {
+    final.push(encodePsbt(completed(await signCheckpoint(checkpoint), theirs)))
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await server.ark.finalizeTx(arkTxid, final)
+      return
+    } catch (e) {
+      const wait = FINALIZE_RETRY_MS[attempt]
+      if (wait === undefined) throw e
+      await new Promise((r) => setTimeout(r, wait))
+    }
+  }
+}
+
 /**
  * Get an offchain tx accepted and finalized. `arkTx` carries every signature
  * but the server's; `checkpoints` are unsigned and `signCheckpoint` adds ours.
@@ -128,30 +184,29 @@ async function submitAndFinalize(
     theirs = [res.finalArkTx, ...res.signedCheckpointTxs].map(decodePsbt)
     completed(arkTx, theirs)
   } catch (submitError) {
-    try {
-      const { txs } = await server.indexer.getVirtualTxs([arkTx.id, ...checkpoints.map((c) => c.id)])
-      theirs = txs.map(decodePsbt)
-      // arkd keeps a tx it refused as well, without its signature
-      completed(arkTx, theirs)
-    } catch {
-      throw submitError
-    }
+    const held = await acceptedCopies(server.indexer, arkTx, checkpoints).catch(() => undefined)
+    if (!held) throw submitError
+    theirs = held.checkpoints
   }
+  await signAndFinalize(server, arkTx.id, checkpoints, signCheckpoint, theirs)
+  return arkTx.id
+}
 
-  const final: string[] = []
-  for (const checkpoint of checkpoints) {
-    final.push(encodePsbt(completed(await signCheckpoint(checkpoint), theirs)))
-  }
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await server.ark.finalizeTx(arkTx.id, final)
-      return arkTx.id
-    } catch (e) {
-      const wait = FINALIZE_RETRY_MS[attempt]
-      if (wait === undefined) throw e
-      await new Promise((r) => setTimeout(r, wait))
-    }
-  }
+/**
+ * Finish an offchain tx the server accepted before we were cut off, from the tx
+ * as it was submitted. Never submits it: false when the server did not take it.
+ * For a spend that can't be built again — its coins were picked for it.
+ */
+export async function finishAccepted(
+  server: ArkServer,
+  arkTx: Transaction,
+  checkpoints: Transaction[],
+  signCheckpoint: (checkpoint: Transaction) => Promise<Transaction>,
+): Promise<boolean> {
+  const held = await acceptedCopies(server.indexer, arkTx, checkpoints)
+  if (!held) return false
+  await signAndFinalize(server, arkTx.id, checkpoints, signCheckpoint, held.checkpoints)
+  return true
 }
 
 // ── the deterministic claim pair ─────────────────────────────────────────────
@@ -225,31 +280,31 @@ export async function presignClaim(
 }
 
 /**
- * Funder pre-signs the COOPERATIVE CANCEL pair — the early-unwind counterpart
- * of the claim presig. F hands these to C, which co-signs only once its LN
- * payment has terminally failed, returning the whole funding immediately
- * instead of after T (the vHTLC's collaborative-refund leaf does the same job
- * for regular swaps; the 3-day wait was this path being unwired).
+ * One side's two signatures over the COOPERATIVE CANCEL pair, which returns the
+ * whole funding at once instead of after T. C gives its half once its LN payment
+ * has terminally failed, and F completes and submits it (completeCancel). (A
+ * wallet from before that sent F's half and had C submit — finishCancel.)
  *
  * Atomicity is untouched: cancel and claim spend the SAME outpoint, so at most
- * one can ever land. The entire discipline lives on C's side — never co-sign
- * while an HTLC could still settle.
+ * one can ever land. The entire discipline lives on C's side — never sign
+ * while an HTLC could still settle, and never pay after signing.
  */
 export async function presignCancel(
   shared: SharedVtxo,
   outputs: AtomicOutput[],
   unroll: CSVMultisigTapscript.Type,
-  funder: Identity,
+  signer: Identity,
 ): Promise<AtomicPresig> {
-  return presignPair(buildCancelPair(shared, outputs, unroll), funder)
+  return presignPair(buildCancelPair(shared, outputs, unroll), signer)
 }
 
 // ── verify-before-act (claimer) ──────────────────────────────────────────────
 export interface VerifiedPresig {
   arkTx: Transaction
   checkpoint: Transaction
-  funderArkTx: Transaction
-  funderCheckpoint: Transaction
+  /** Our own rebuild, carrying the other side's verified signature. */
+  presignedArkTx: Transaction
+  presignedCheckpoint: Transaction
 }
 
 /**
@@ -283,39 +338,40 @@ export function verifyCancelPresig(
   return verifyPair(buildCancelPair(shared, outputs, unroll), presig, funderXOnly)
 }
 
+/** `presigner` is whoever signed ahead: F on a claim, F or C on a cancel. */
 function verifyPair(
   { arkTx, checkpoint }: ClaimPair,
   presig: AtomicPresig,
-  funderXOnly: Uint8Array,
+  presigner: Uint8Array,
 ): VerifiedPresig {
-  const funderArkTx = decodePsbt(presig.arkTx)
-  const funderCheckpoint = decodePsbt(presig.checkpoint)
-  if (funderArkTx.id !== arkTx.id) {
-    throw new Error(`presig arkTx txid mismatch — F signed a different tx (${funderArkTx.id} != ${arkTx.id})`)
+  const theirArkTx = decodePsbt(presig.arkTx)
+  const theirCheckpoint = decodePsbt(presig.checkpoint)
+  if (theirArkTx.id !== arkTx.id) {
+    throw new Error(`presig arkTx txid mismatch — a different tx was signed (${theirArkTx.id} != ${arkTx.id})`)
   }
-  if (funderCheckpoint.id !== checkpoint.id) {
-    throw new Error('presig checkpoint txid mismatch — F signed a different tx')
+  if (theirCheckpoint.id !== checkpoint.id) {
+    throw new Error('presig checkpoint txid mismatch — a different tx was signed')
   }
-  // F must have signed both the checkpoint (spends shared via the claim leaf)
-  // and the arkTx (spends the checkpoint's inherited claim closure) — signed,
-  // not merely attached something under its key: C pays the invoice (or shows
-  // the preimage) on the strength of this. Verified on our own rebuild, whose
-  // amounts, scripts and leaf F has no say in.
+  // Both must be signed: the checkpoint (spends the shared coin through the leaf)
+  // and the arkTx (spends the closure the checkpoint inherits) — signed, not
+  // merely carrying something under the key: C pays the invoice (or shows the
+  // preimage) on the strength of this. Verified on our own rebuild, whose
+  // amounts, scripts and leaf the other side has no say in.
   const presigned = (ours: Transaction, theirs: Transaction, what: string): Transaction => {
     const tx = decodePsbt(encodePsbt(ours))
     takeSigs(theirs, tx)
     try {
-      verifyTapscriptSignatures(tx, 0, [hex.encode(funderXOnly)])
+      verifyTapscriptSignatures(tx, 0, [hex.encode(presigner)])
     } catch (e) {
-      throw new Error(`F ${what} presig does not verify: ${e instanceof Error ? e.message : e}`)
+      throw new Error(`the ${what} presig does not verify: ${e instanceof Error ? e.message : e}`)
     }
     return tx
   }
   return {
     arkTx,
     checkpoint,
-    funderArkTx: presigned(arkTx, funderArkTx, 'arkTx'),
-    funderCheckpoint: presigned(checkpoint, funderCheckpoint, 'checkpoint'),
+    presignedArkTx: presigned(arkTx, theirArkTx, 'arkTx'),
+    presignedCheckpoint: presigned(checkpoint, theirCheckpoint, 'checkpoint'),
   }
 }
 
@@ -394,14 +450,33 @@ export async function finishCancel(
   return finishPresigned(v, claimer, server)
 }
 
-/** Shared completion for a presigned pair: C signs, F's presig is merged on. Returns the arkTxid. */
+/**
+ * F completes the COOPERATIVE CANCEL itself, on C's half (presignCancel). F
+ * submits rather than C so that F's checkpoint signature stays home until the
+ * server's signature on the ark tx is in hand: C decides whether a payment
+ * "failed", so anyone running both C and the server could otherwise ask for a
+ * cancel at will and keep the whole coin (F46).
+ */
+export async function completeCancel(
+  shared: SharedVtxo,
+  outputs: AtomicOutput[],
+  unroll: CSVMultisigTapscript.Type,
+  cosig: AtomicPresig,
+  funder: Identity,
+  server: ArkServer,
+): Promise<string> {
+  const v = verifyPair(buildCancelPair(shared, outputs, unroll), cosig, claimerKey(shared.script))
+  return finishPresigned(v, funder, server)
+}
+
+/** Shared completion for a presigned pair: `signer` signs, the other side's half is merged on. Returns the arkTxid. */
 async function finishPresigned(v: VerifiedPresig, signer: Identity, server: ArkServer): Promise<string> {
-  // F's presig goes ONTO C's tx, not the other way: the claim signer also sets
-  // the preimage (ConditionWitness), which only C's copy has.
-  const arkC = await signer.sign(v.arkTx)
-  combineTapscriptSigs(v.funderArkTx, arkC)
-  return submitAndFinalize(server, arkC, [v.checkpoint], async (checkpoint) =>
-    combineTapscriptSigs(v.funderCheckpoint, await signer.sign(checkpoint, [0])),
+  // The presig goes ONTO the signer's tx, not the other way: the claim signer
+  // also sets the preimage (ConditionWitness), which only its copy has.
+  const arkTx = await signer.sign(v.arkTx)
+  combineTapscriptSigs(v.presignedArkTx, arkTx)
+  return submitAndFinalize(server, arkTx, [v.checkpoint], async (checkpoint) =>
+    combineTapscriptSigs(v.presignedCheckpoint, await signer.sign(checkpoint, [0])),
   )
 }
 
@@ -472,6 +547,10 @@ export function cancelSpend(
  * `funderInput` is one of the funder's vtxos spent via its forfeit leaf
  * (DefaultVtxo.Script.forfeit); one checkpoint is produced per input. Returns
  * the resulting shared vtxo outpoint (always vout 0 — shared output is first).
+ *
+ * `beforeSubmit` gets the tx as it goes out, to be written down: the coins were
+ * picked for it, so unlike the other spends it can't be built again, and one cut
+ * off before its finalize is finished only from that copy (finishFunding).
  */
 export async function fundShared(
   funderInputs: ArkTxInput[],
@@ -479,6 +558,7 @@ export async function fundShared(
   unroll: CSVMultisigTapscript.Type,
   funder: Identity,
   server: ArkServer,
+  beforeSubmit?: (tx: SubmittedFunding) => void,
 ): Promise<{ txid: string; vout: number }> {
   if (funderInputs.length === 0) throw new Error('fundShared needs at least one input')
   const { arkTx, checkpoints } = buildOffchainTx(funderInputs, outputs, unroll)
@@ -488,8 +568,27 @@ export async function fundShared(
 
   // Standard collaborative send over each input's forfeit leaf: funder signs the
   // arkTx (all inputs) + every checkpoint, the server co-signs each at submit.
-  const txid = await submitAndFinalize(server, await funder.sign(arkTx), checkpoints, (c) => funder.sign(c, [0]))
+  const signed = await funder.sign(arkTx)
+  beforeSubmit?.({ arkTx: encodePsbt(signed), checkpoints: checkpoints.map(encodePsbt) })
+  const txid = await submitAndFinalize(server, signed, checkpoints, (c) => funder.sign(c, [0]))
   return { txid, vout: 0 }
+}
+
+/** A funding as fundShared submitted it: base64 PSBTs, the checkpoints without our signature. */
+export interface SubmittedFunding {
+  arkTx: string
+  checkpoints: string[]
+}
+
+/** Finish a funding the server accepted before we were cut off; undefined when it never took it. */
+export async function finishFunding(
+  tx: SubmittedFunding,
+  funder: Identity,
+  server: ArkServer,
+): Promise<{ txid: string; vout: number; value: number } | undefined> {
+  const arkTx = decodePsbt(tx.arkTx)
+  if (!(await finishAccepted(server, arkTx, tx.checkpoints.map(decodePsbt), (c) => funder.sign(c, [0])))) return undefined
+  return { txid: arkTx.id, vout: 0, value: Number(arkTx.getOutput(0).amount) }
 }
 
 // ── uexit onchain sweep (after unroll, #02) ──────────────────────────────────
@@ -548,13 +647,14 @@ export function freshTxidAttempts(ourAddr: ArkAddress, value: number, dust: numb
 }
 
 /**
- * The variant that already spent `shared` through the refund leaf, or undefined
- * when something else did. A refund arkd accepted but we never finalized (or
- * never wrote down) leaves the coin spent with the money nowhere: sending that
- * same variant again finishes it (F47). `spent` is the coin as the indexer
+ * The variant that already spent `shared` through the refund (or cancel) leaf,
+ * or undefined when something else did. One arkd accepted but we never finalized
+ * (or never wrote down) leaves the coin spent with the money nowhere: sending
+ * that same variant again finishes it (F47). `spent` is the coin as the indexer
  * reports it.
  */
-export function acceptedRefund(
+function acceptedVariant(
+  build: typeof buildRefundPair,
   shared: SharedVtxo,
   attempts: AtomicOutput[][],
   unroll: CSVMultisigTapscript.Type,
@@ -562,9 +662,18 @@ export function acceptedRefund(
 ): AtomicOutput[] | undefined {
   // The checkpoint depends on the leaf alone, so one build rules every other leaf out.
   const [first] = attempts
-  if (!spent.spentBy || !first || buildRefundPair(shared, first, unroll).checkpoint.id !== spent.spentBy) return undefined
-  return attempts.find((outputs) => buildRefundPair(shared, outputs, unroll).arkTx.id === spent.arkTxId)
+  if (!spent.spentBy || !first || build(shared, first, unroll).checkpoint.id !== spent.spentBy) return undefined
+  return attempts.find((outputs) => build(shared, outputs, unroll).arkTx.id === spent.arkTxId)
 }
+
+type AcceptedLookup = (
+  shared: SharedVtxo,
+  attempts: AtomicOutput[][],
+  unroll: CSVMultisigTapscript.Type,
+  spent: { spentBy?: string; arkTxId?: string },
+) => AtomicOutput[] | undefined
+export const acceptedRefund: AcceptedLookup = (...args) => acceptedVariant(buildRefundPair, ...args)
+export const acceptedCancel: AcceptedLookup = (...args) => acceptedVariant(buildCancelPair, ...args)
 
 /** arkd's answer for a CLTV refund submitted before the chain clock reached T. */
 export const isBlocktimeLocked = (e: unknown): boolean =>

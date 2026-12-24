@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { lnDrainInvoiceSat, maxSendFeeSats, sendFeeSats } from 'arkswap-core'
 import { routingFeeLimitSat } from '../../packages/arkswapd/api/send'
+import { fundingValue } from '../../src/atomic/send'
 
 // D11: atomic sends carry any amount, so the fee rules have to hold past dust.
 describe('atomic send fees at any amount', () => {
@@ -55,5 +56,23 @@ describe('lnDrainInvoiceSat', () => {
         }
       }
     }
+  })
+})
+
+describe('fundingValue', () => {
+  test('a VHTLC locks the price, whatever the coins sum to', () => {
+    expect(fundingValue(50_000, 5_025, 330, true)).toBe(5_025)
+  })
+  test('a 4-leaf locks 330 above the price; the rest is the funding’s own change', () => {
+    expect(fundingValue(50_000, 22, 330, false)).toBe(352)
+    expect(fundingValue(352 + 330, 22, 330, false)).toBe(352)
+    expect(fundingValue(352, 22, 330, false)).toBe(352)
+  })
+  test('a rest too small to be a coin goes in whole', () => {
+    expect(fundingValue(353, 22, 330, false)).toBe(353)
+    expect(fundingValue(681, 22, 330, false)).toBe(681)
+  })
+  test('coins worth exactly the price: nothing comes back', () => {
+    expect(fundingValue(400, 400, 330, false)).toBe(400)
   })
 })

@@ -3,16 +3,20 @@ import { createHash } from 'node:crypto'
 import { hex } from '@scure/base'
 import { CSVMultisigTapscript, DefaultVtxo, SingleKey, type ArkTxInput, type Transaction } from '@arkade-os/sdk'
 import {
+  acceptedCancel,
   acceptedRefund,
   AtomicVtxoScript,
+  buildCancelPair,
   buildClaimPair,
   buildRefundPair,
   buildVhtlc,
   cancelSpend,
   claimAlone,
+  completeCancel,
   computeClaimSplit,
   finishCancel,
   finishClaim,
+  finishFunding,
   freshTxidAttempts,
   fundShared,
   isBlocktimeLocked,
@@ -23,6 +27,7 @@ import {
   refundSpend,
   type AtomicOutput,
   type SharedVtxo,
+  type SubmittedFunding,
 } from 'arkswap-core'
 import { FakeArkd, signersOf } from '../helpers/fake_arkd'
 
@@ -61,12 +66,16 @@ const coin = (n: string, value: number): ArkTxInput => ({ txid: n.repeat(32), vo
 
 const claimPresig = await presignClaim(fourLeaf, split, unroll, F)
 const cancelPresig = await presignCancel(fourLeaf, all(f, 1_000), unroll, F)
+const cancelCosig = await presignCancel(fourLeaf, all(f, 1_000), unroll, C)
+const vhtlcCosig = await presignCancel(vhtlc, all(f, 5_000), unroll, C)
 const SPENDS: Record<string, (d: FakeArkd) => Promise<string>> = {
   'the 4-leaf claim': (d) => finishClaim(fourLeaf, split, unroll, claimPresig, C, preimage, d),
   'the VHTLC claim': (d) => claimAlone(vhtlc, all(c, 5_000), unroll, C, preimage, d),
   'the 4-leaf refund': (d) => refundSpend(fourLeaf, all(f, 1_000), unroll, F, d),
   'the VHTLC refund': (d) => refundSpend(vhtlc, all(f, 5_000), unroll, F, d),
   'the cancel, presigned': (d) => finishCancel(fourLeaf, all(f, 1_000), unroll, cancelPresig, C, d),
+  'the 4-leaf cancel, on arkswapd’s half': (d) => completeCancel(fourLeaf, all(f, 1_000), unroll, cancelCosig, F, d),
+  'the VHTLC cancel, on arkswapd’s half': (d) => completeCancel(vhtlc, all(f, 5_000), unroll, vhtlcCosig, F, d),
   'the cancel, both keys here': (d) => cancelSpend(vhtlc, all(f, 5_000), unroll, F, C, d),
   'a funding from two coins': (d) => fundShared([coin('0a', 700), coin('0b', 400)], all(c, 1_100), unroll, F, d).then((o) => o.txid),
 }
@@ -158,6 +167,57 @@ for (const [name, spend] of Object.entries(SPENDS)) {
     })
   })
 }
+
+describe('completeCancel', () => {
+  test('a half that is not arkswapd’s, or is over another tx, is not taken: nothing is submitted', async () => {
+    const d = new FakeArkd(S)
+    const why = (cosig: Awaited<ReturnType<typeof presignCancel>>) =>
+      completeCancel(fourLeaf, all(f, 1_000), unroll, cosig, F, d).then(() => 'went through', (e: Error) => e.message)
+    expect(await why(await presignCancel(fourLeaf, all(f, 1_000), unroll, S))).toMatch(/does not verify/)
+    expect(await why(await presignCancel(fourLeaf, all(c, 1_000), unroll, C))).toMatch(/a different tx was signed/)
+    expect(await why({ ...cancelCosig, checkpoint: cancelPresig.checkpoint })).toMatch(/the checkpoint presig does not verify/)
+    expect(d.submitted).toEqual([])
+  })
+})
+
+describe('finishFunding', () => {
+  const inputs = [coin('0a', 700), coin('0b', 400)]
+  test('finishes the very tx that was written down before it left, and never submits', async () => {
+    const d = new FakeArkd(S)
+    d.dropFinalizes = 4
+    let kept: SubmittedFunding | undefined
+    await fundShared(inputs, all(c, 1_100), unroll, F, d, (tx) => {
+      expect(d.submitted).toEqual([])
+      kept = tx
+    }).catch(() => {})
+    const [txid, held] = [...d.held][0]!
+    expect(held.stage).toBe('accepted')
+    expect(await finishFunding(kept!, F, d)).toEqual({ txid, vout: 0, value: 1_100 })
+    expect(held.stage).toBe('finalized')
+    expect(d.submitted.length).toBe(1)
+  })
+  test('one the server refused, or never saw, is none', async () => {
+    const d = new FakeArkd(S)
+    d.refuse = new Error('VTXO_ALREADY_SPENT')
+    let kept: SubmittedFunding | undefined
+    await fundShared(inputs, all(c, 1_100), unroll, F, d, (tx) => (kept = tx)).catch(() => {})
+    expect(await finishFunding(kept!, F, d)).toBeUndefined()
+    expect(await finishFunding(kept!, F, new FakeArkd(S))).toBeUndefined()
+    expect(d.finalizeCalls).toEqual([])
+  })
+})
+
+describe('acceptedCancel', () => {
+  test('names the variant that spent the coin; a refund of the same outputs is not one', () => {
+    const attempts = freshTxidAttempts(addr(f), 1_000, 330)
+    for (const outputs of [attempts[0]!, attempts[5]!]) {
+      const p = buildCancelPair(fourLeaf, outputs, unroll)
+      expect(acceptedCancel(fourLeaf, attempts, unroll, { spentBy: p.checkpoint.id, arkTxId: p.arkTx.id })).toBe(outputs)
+      const refund = buildRefundPair(fourLeaf, outputs, unroll)
+      expect(acceptedCancel(fourLeaf, attempts, unroll, { spentBy: refund.checkpoint.id, arkTxId: refund.arkTx.id })).toBeUndefined()
+    }
+  })
+})
 
 describe('acceptedRefund', () => {
   const attempts = freshTxidAttempts(addr(f), 1_000, 330)

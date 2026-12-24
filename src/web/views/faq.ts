@@ -66,6 +66,16 @@ export function faqView(): RawHtml {
         entirely yours. Sub-dust amounts have their own caveat — see the sub-dust
         question below.
       </p>
+      <p>
+        One thing Tender doesn't watch for yet. Until the next refresh, the change you
+        hold hangs off payments you already made, and the server could put one of those
+        old payments onchain on its own and try to keep what it carried. You always hold
+        the transaction that stops this: Tender has it, signed by the server, before its
+        own last signature goes out. But it has to be broadcast within about a day, and
+        for now Tender doesn't alert you — you would have to notice yourself and exit
+        the coin from the <a href="/exit">Exit tab</a>. A coin you haven't spent from
+        since its refresh can't be touched this way.
+      </p>
 
       <h2>How long until money I received is fully mine?</h2>
       <p>

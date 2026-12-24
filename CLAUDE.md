@@ -58,6 +58,18 @@ src/
                                (wallet.arkProvider), never from a second
                                provider — the digest that lets arkd refuse a
                                stale one travels with that provider
+  submits.ts                 — the journal of every offchain tx we submit
+                               (offchain_submits), put on the wallet's provider
+                               and on each swap spend's: written before it
+                               leaves, the server's signature stored before our
+                               checkpoint signature goes out. recoverSubmits
+                               finishes what was cut off (boot + every reconcile
+                               tick, before the swap passes); SubmitUnresolved =
+                               the server may have it, report pending; and
+                               onFinalizing is where a send hands off to arkswapd
+                               (SEND_DESIGN §6c)
+  preflight.ts               — a payment's later CORS preflights asked for with
+                               its first requests (browser engine only)
   destination.ts             — parseDestination: typed / pasted / scanned text
                                (bolt11, noffer, Ark, onchain, lightning:,
                                BIP-21 with ark= / lightning=) → one bare
@@ -442,6 +454,13 @@ row exists. Logs go to stdout; when running in background pipe to
   0.5.22 and that copy is the hoisted one, so the ark path has one; nostr-tools
   keeps its own 2.0.1 nested — off the signing path, left alone. If a bump
   ever nests a second copy under the SDK, it joins the overrides.)
+- **Our checkpoint signature leaves last.** A checkpoint pays an output the Ark
+  server can take alone a day later, and only the ark tx it signed stops that. So
+  `Wallet.create` keeps `oneShotSubmit: false` (the SDK's default hands signed
+  checkpoints over with the submit), swap spends go through `submitAndFinalize`,
+  and a cancel asks arkswapd for its half instead of sending ours. Nothing may
+  submit around the journal (`src/submits.ts`): a tx cut off between submit and
+  finalize holds money that only its own copy brings back.
 - **dust+ swaps ride the VHTLC; only sub-dust trusts the funder.** Since
   F32 (`packages/arkswap-core/PROTOCOL.md`) a swap of dust or more uses the
   VHTLC (ours since SDK 0.5.22 dropped it: `vhtlc_script.ts`, versioned

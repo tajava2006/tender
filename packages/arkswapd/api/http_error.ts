@@ -16,7 +16,7 @@ export const badRequest = (message: string) => new HttpError(400, message)
 
 interface ArgSpec {
   name: string
-  type: 'string' | 'number' | 'object'
+  type: 'string' | 'number' | 'object' | 'boolean'
   optional?: boolean
 }
 

@@ -29,6 +29,7 @@ import {
   type SharedVtxo,
   type VhtlcDelays,
 } from './index'
+import { journaledServer } from '../submits'
 import { postJson, getJson } from './http'
 import { captureVtxo, expirySec, vtxoStatus } from '../exit/proof_sync'
 import { gcOrphanProofs, isVtxoExitReady, removeVtxo, vaultedOutput } from '../exit/vault'
@@ -325,8 +326,7 @@ async function receivePass(deps: AtomicReceiveDeps, repo: SqliteAtomicSwapReposi
     return false // arkswapd hasn't funded yet
   }
 
-  const ark = new RestArkProvider(deps.arkServerUrl)
-  const indexer = new RestIndexerProvider(deps.arkServerUrl)
+  const { ark, indexer } = journaledServer(deps.db, deps.arkServerUrl)
   const info = await ark.getInfo()
   const server = toXOnly(hex.decode(info.signerPubkey))
   const d = info.unilateralExitDelay

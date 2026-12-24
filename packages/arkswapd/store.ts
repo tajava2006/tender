@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { canServerTransition, initialState, type Direction, type ServerState } from './state.ts'
-import { isScriptVersion, type ScriptVersion } from 'arkswap-core'
+import { isScriptVersion, type ScriptVersion, type SubmittedFunding } from 'arkswap-core'
 
 // Swap rows must survive a restart: presigs, preimage and state are what let a
 // half-done swap still be claimed, refunded or settled.
@@ -110,6 +110,15 @@ const MIGRATIONS: readonly Migration[] = [
     // rebuilt with the version it was created with.
     sql: `ALTER TABLE swaps ADD COLUMN script_version INTEGER NOT NULL DEFAULT 1;`,
   },
+  {
+    version: 6,
+    description: "a receive's funding tx as submitted",
+    // JSON SubmittedFunding, written before the submit leaves. arkd marks the
+    // coins spent when it takes the tx and creates the shared coin at finalize;
+    // cut off in between, only this copy can finish it — a retry would pick
+    // other coins and leave these with the money in neither place.
+    sql: `ALTER TABLE swaps ADD COLUMN funding_tx TEXT;`,
+  },
 ]
 
 export interface SwapRow {
@@ -133,6 +142,8 @@ export interface SwapRow {
   onchain: OnchainProgress | null
   /** A receive only: the send swap paying it here rather than over Lightning (lnd/internal.ts). */
   internalSend: string | null
+  /** A receive only: the funding we last submitted for it. */
+  fundingTx: SubmittedFunding | null
   /** The hashlock version both scripts were built with. */
   scriptVersion: ScriptVersion
   createdAt: number
@@ -202,6 +213,7 @@ interface DbRow {
   vhtlc: string | null
   onchain: string | null
   internal_send: string | null
+  funding_tx: string | null
   script_version: number
   created_at: number
   updated_at: number
@@ -225,6 +237,7 @@ const fromDb = (r: DbRow): SwapRow => ({
   vhtlc: r.vhtlc === null ? null : (JSON.parse(r.vhtlc) as VhtlcDelays),
   onchain: r.onchain === null ? null : (JSON.parse(r.onchain) as OnchainProgress),
   internalSend: r.internal_send,
+  fundingTx: r.funding_tx === null ? null : (JSON.parse(r.funding_tx) as SubmittedFunding),
   scriptVersion: toScriptVersion(r.script_version),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -295,6 +308,11 @@ export class SwapStore {
   /** Record the on-chain executor's progress (no state transition). */
   setOnchain(id: string, progress: OnchainProgress): void {
     this.db.query('UPDATE swaps SET onchain = $p, updated_at = $now WHERE id = $id').run({ p: JSON.stringify(progress), now: nowSecs(), id })
+  }
+
+  /** Keep the funding tx about to be submitted (no state transition). */
+  setFundingTx(id: string, tx: SubmittedFunding): void {
+    this.db.query('UPDATE swaps SET funding_tx = $tx, updated_at = $now WHERE id = $id').run({ tx: JSON.stringify(tx), now: nowSecs(), id })
   }
 
   get(id: string): SwapRow | undefined {

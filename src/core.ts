@@ -18,8 +18,10 @@ import { getPublicKey } from 'nostr-tools/pure'
 import { initSchema, type Db } from './db'
 import { loadAccount } from './account'
 import { resolveServerSet, getServerRow, setServerRow } from './server_config'
-import { EsploraProvider, OnchainWallet, RestArkProvider, SingleKey } from '@arkade-os/sdk'
+import { hex } from '@scure/base'
+import { ArkAddress, EsploraProvider, OnchainWallet, RestArkProvider, SingleKey } from '@arkade-os/sdk'
 import { initArkWallet } from './wallet'
+import { journaledServer, recoverSubmits } from './submits'
 import { startProofSync, type ProofSyncService } from './exit/sync_service'
 import { startExitEngine, type ExitEngine } from './exit/engine'
 import { startNostrService } from './nostr/service'
@@ -365,6 +367,7 @@ export async function createBridge(p: Platform): Promise<Bridge> {
       if (!server.arkswapdUrl) infra.set('lightning', 'off')
       const { identity, wallet, address, intentTap, boardingReads } = await initArkWallet(bootCfg, privateKey, {
         observe: (key, ok, err) => infra.observe(key, ok, err),
+        db,
       })
       console.log(`  ark address    ${address}`)
       undo.push(() => wallet.dispose())
@@ -425,7 +428,12 @@ export async function createBridge(p: Platform): Promise<Bridge> {
       const atomicDeps = arkswapdUrl
         ? { wallet, arkServerUrl: bootCfg.arkServerUrl, db, arkswapdUrl, esploraUrl: bootCfg.esploraUrls[0], notify, startExit }
         : undefined
+      // Sends cut off between submit and finalize are finished before the swap
+      // passes look for the coins they make (src/submits.ts).
+      const submitServer = journaledServer(db, bootCfg.arkServerUrl)
+      const ownScript = hex.encode(ArkAddress.decode(address).pkScript)
       const runReconcilePasses = async (): Promise<void> => {
+        await recoverSubmits(db, submitServer, { identity, ownScript }).catch((err) => console.error('submits: recovery failed:', err))
         const acks = reconcileClinkAcks(ackDeps).catch((err) => console.error('clink: ack reconcile failed:', err))
         // (M1) Crash-window reconcile for interrupted sub-dust sends.
         const incoming = Promise.resolve()

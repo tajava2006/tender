@@ -7,6 +7,7 @@ import {
   buildVhtlc,
   computeClaimSplit,
   freshTxidAttempts,
+  finishFunding,
   fundShared,
   isBlocktimeLocked,
   isEligibleFundingInput,
@@ -295,7 +296,11 @@ export class ReceiveService {
 
     // Crash window (F15): a funding that landed before we recorded it is adopted,
     // never funded twice. The shared script is unique per swap, so any coin on it is ours.
-    const existing = (await getAllNormalizedVtxos(signer.indexer, [hex.encode(script.pkScript)], { spendableOnly: true }))[0]
+    // One arkd took but we never got to finalize has no coin yet; it is finished,
+    // not funded again beside it.
+    const existing =
+      (await getAllNormalizedVtxos(signer.indexer, [hex.encode(script.pkScript)], { spendableOnly: true }))[0] ??
+      (swap.fundingTx ? await finishFunding(swap.fundingTx, signer.identity, signer) : undefined)
     let shared: SharedVtxo
     if (existing) {
       shared = { txid: existing.txid, vout: existing.vout, value: existing.value, script }
@@ -327,7 +332,7 @@ export class ReceiveService {
                 ...(total > swap.amount ? [{ script: (await signer.receiveAddress(delay)).pkScript, amount: BigInt(total - swap.amount) }] : []),
               ]
             : [{ script: script.pkScript, amount: BigInt(total) }]
-          const op = await fundShared(inputs, outputs, unroll, signer.identity, signer)
+          const op = await fundShared(inputs, outputs, unroll, signer.identity, signer, (tx) => store.setFundingTx(swap.id, tx))
           return { outpoint: op, value: swap.vhtlc ? swap.amount : total }
         }))
       } catch (e) {

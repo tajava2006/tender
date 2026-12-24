@@ -247,7 +247,7 @@ A Lightning send of dust or more funds the VHTLC (`packages/arkswap-core/src/vht
 receiver. Before funding, `checkSendOffer` holds arkswapd's offer to the timing
 inequalities (S1–S3: its claim leaf matures before our lone refund, T leaves an
 unroll's room), and funding only takes coins that outlive T by an unroll and its
-confirmation (`sendFundingMinLifeSecs`) — the shallowest first, no depth cap. No presig:
+confirmation (`sendFundingMinLifeSecs`) — by the coin policy (§8b), no depth cap. No presig:
 arkswapd claims with the preimage.
 
 Recovery, in order: arkswapd's cooperative cancel (seconds); after T, the
@@ -255,6 +255,34 @@ refund leaf (us + arkd); and if arkd refuses that too (S4), the exit engine
 unrolls before the batch can be swept and the funding comes back through our
 lone leaf after d_s (EXIT_DESIGN §5b). If arkswapd turns up mid-exit with a
 preimage that opens the hash, the payment went through — booked claimed.
+
+## 6c. What the wallet submits: written down first, checkpoints signed last
+
+An offchain spend is two requests, submit and finalize, and between them the
+money is in neither place (PROTOCOL.md "An offchain spend cut off halfway").
+`src/submits.ts` sits on the wallet's own provider, so every spend passes it,
+the SDK's included:
+
+- **The tx is in `offchain_submits` before it leaves.** A dropped request is
+  asked about and sent again for about six seconds. If that settles nothing the
+  caller gets `SubmitUnresolved`: a send the server may have taken is reported as
+  pending, never as failed. `recoverSubmits` finishes it, at boot and on every
+  reconcile tick, ahead of the swap passes.
+- **The server's signature is on disk before our checkpoint signature goes
+  out.** A checkpoint pays an output the server can take alone a day later; the
+  ark tx it signed is what stops that. The wallet runs the SDK with
+  `oneShotSubmit: false` for this (the default sends the signed checkpoints with
+  the submit), which costs a plain Ark send one round trip.
+- The row goes once the exit vault holds the same proof, or after 32 days.
+
+**A Lightning send gets that round trip back.** `onFinalizing` calls the send
+the moment its funding is about to be finalized — accepted, its txid final — and
+`/send/fund` goes to arkswapd beside the finalize instead of after it.
+
+**Payments fired together** take turns between choosing coins and having spent
+them (`fundingTurn` in `src/atomic/send.ts`). Each re-reads the coins when its
+turn comes, so several zaps go out from a single coin, one on the other's
+change.
 
 ## 7. Send-screen VTXO breakdown + balance (rail-aware)
 
@@ -391,14 +419,23 @@ recoverable) and not ascending *value* (that eats a small pristine coin whose
 value is fully recoverable). And merging a written-off coin into a solvent one
 destroys exactly `|n| = c − v` extra, because the pool is forced to pay that
 coin's exit cost to reach its value — hence written-off coins are left OUT of a
-forced merge.
+forced merge. Merging written-off coins with each other destroys nothing: none
+has anything left to lose.
 
 ### The rule
 
-1. a single coin that covers the target → the one with the lowest `n = v − c`
+1. up to four written-off coins (`n = 0`), smallest first, if they cover the
+   target among themselves
+2. a single coin that covers the target → the one with the lowest `n = v − c`
    (ties → the smaller coin, so wear keeps landing in the same pocket)
-2. else merge across **solvent** coins only (`n > 0`), cheapest chain first
-3. else, and only then, merge everything
+3. else merge across **solvent** coins only (`n > 0`), cheapest chain first
+4. else, and only then, merge everything
+
+Step 1 is what lets a sub-dust send lock only `a + fee + 330` and take the rest
+as change of its funding: 330 sats come back as a coin of their own, too small
+to pay the next zap alone, and the next zaps use those up together. Without it
+each zap leaves one behind (regtest: 30 zaps from one coin, 31 coins; with it, at
+most 3).
 
 Plus a sub-dust guard: a total landing strictly inside `(target, target+dust)` is
 not "covered" — that change would be minted as a stranded sub-dust vtxo.
@@ -421,9 +458,12 @@ unless the ASP advertises **deprecated signers**, so when it does,
 `estimateExit` against the **offline proof vault** — no network, works in
 degraded mode — at a fixed `EXIT_REF_RATE_SAT_VB = 5`. Deliberately a constant,
 not `exitEngine.feeRate()`: this is not a fee prediction, it is the policy knob
-"at what assumed exit cost is a coin written off". Unknown ⇒ **0** ("assume
-pristine"), which is the safe direction — the policy then avoids spending a coin
-it can't price, and a single-coin spend contaminates nothing anyway.
+"at what assumed exit cost is a coin written off". Unknown ⇒ **the least any coin
+costs** (one CPFP child, ~770 sats: "assume pristine"), which is the safe
+direction — the policy then avoids spending a coin it can't price, and a
+single-coin spend contaminates nothing anyway. It is not 0 because a coin seconds
+old has no proofs in the vault yet, and the 330 sats a zap just gave back are
+written off whatever their chain says.
 
 ### The hot pocket
 
@@ -431,13 +471,11 @@ After each consolidate-all (auto **and** the manual button), `splitHotPocket`
 carves **`HOT_POCKET_COUNT = 3`** pockets of `HOT_POCKET_SATS = 5,000` back out
 in a single multi-recipient self-send, leaving `[hot × 3, cold]`.
 
-**Why three and not one.** A sub-dust send spends its coin WHOLE, and the
-change only returns after arkswapd has paid the invoice and run the claim split —
-so for the length of an external LN payment the wallet holds *no* hot coin, and
-a second zap fired in that window (Amethyst zaps several people in one tap) had
-nothing but cold to pick. Serializing instead would hold a lock across that LN
-payment, and across a stuck swap until the cooperative cancel or T — i.e. up to
-the whole send window, for a saving of one hop. Extra lanes are nearly free:
+**Why three and not one.** Zaps fired together chain onto each other's change
+(§6c), one round trip to arkd apart; a pocket that is worn down or tied up in a
+stuck swap leaves the others. (When three was chosen a sub-dust send still locked
+its coin whole until arkswapd had paid and claimed, so a second zap in that window
+had nothing but cold to pick.) Extra lanes are nearly free:
 the pockets are written off in exit terms almost immediately whether there is
 one or three, so `P` is unchanged, and the write-off ceiling is per-pocket by
 design. Past three concurrent sends it degrades gently to cold (one hop, reset
