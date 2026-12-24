@@ -145,6 +145,9 @@ export class SendService {
       if (!(swap.state === 'init' && swap.refundLocktime > nowSecs() + knobs.payMarginSecs && swap.scriptVersion === scriptVersion)) {
         throw badRequest(`invoice already has an atomic swap in progress (${swap.state})`)
       }
+      // Its script is built on the other wallet's key: funded by this one, the
+      // coin would sit where neither fund nor cancel can find it, until T.
+      if (swap.userPubkey !== userPubkey) throw badRequest('invoice already has an atomic swap, opened by another wallet')
     } else {
       // One of our own receive invoices: paid here, not over Lightning
       // (lnd/internal.ts), on the receive's preimage — so T must outlast the

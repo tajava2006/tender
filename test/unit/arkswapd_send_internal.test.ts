@@ -163,3 +163,22 @@ describe('script version on init', () => {
     }
   })
 })
+
+// An unfunded init is handed back so a client that failed before funding can
+// retry. Another wallet's row is not the caller's to fund: its script is built
+// on that wallet's key, so the caller would fund one arkswapd never looks at.
+describe('an unfunded init already there for the invoice', () => {
+  const OTHERS = 'lnbc12340n1someoneelse'
+  const ask = (send: SendService, userPubkey: string) =>
+    send.init({ invoice: OTHERS, userPubkey, scriptVersion: 2 }).then((o) => o.swapId, (e: Error) => e.message)
+
+  test('the same wallet gets its row back, in either spelling of its key; another wallet is refused', async () => {
+    const { send } = setup(1234)
+    const mine = 'aa'.repeat(32)
+    const id = await ask(send, mine)
+    expect(await ask(send, mine)).toBe(id)
+    expect(await ask(send, `02${mine.toUpperCase()}`)).toBe(id)
+    expect(await ask(send, 'dd'.repeat(32))).toContain('another wallet')
+    expect(await ask(send, mine)).toBe(id)
+  })
+})
