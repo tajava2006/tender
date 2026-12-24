@@ -174,7 +174,26 @@ export function journalSubmits<P extends Submitter>(
     }
   }
 
+  /**
+   * The gate every checkpoint signature of ours passes on its way out: the
+   * server's own on the ark tx is stored by then. A submit answered in time has
+   * put it there; one picked up later (recoverSubmits, a swap spend's own look)
+   * fetches it here.
+   */
+  const holdServerSignature = async (arkTxid: string): Promise<void> => {
+    const row = db
+      .query<{ ark_tx: string; checkpoints: string; server_ark_tx: string | null }, [string]>(
+        `SELECT ark_tx, checkpoints, server_ark_tx FROM offchain_submits WHERE ark_txid = ?`,
+      )
+      .get(arkTxid)
+    if (!row || (row.server_ark_tx && isFullySigned(decodePsbt(row.server_ark_tx)))) return
+    const held = await acceptedCopies(indexer, decodePsbt(row.ark_tx), (JSON.parse(row.checkpoints) as string[]).map(decodePsbt))
+    if (!held) throw new Error(`the Ark server shows no signature of its own on ${arkTxid}: it does not get ours`)
+    db.query(`UPDATE offchain_submits SET server_ark_tx = ? WHERE ark_txid = ?`).run(encodePsbt(held.arkTx), arkTxid)
+  }
+
   provider.finalizeTx = async (arkTxid, finalCheckpoints) => {
+    await holdServerSignature(arkTxid)
     db.query(`UPDATE offchain_submits SET final_checkpoints = ? WHERE ark_txid = ?`).run(JSON.stringify(finalCheckpoints), arkTxid)
     announceFinalizing(db, arkTxid)
     for (let attempt = 0; ; attempt++) {

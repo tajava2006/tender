@@ -211,9 +211,29 @@ describe('recoverSubmits', () => {
     expect(await failure(send())).toBeInstanceOf(SubmitUnresolved)
     expect(rows()[0]!.final_checkpoints).toBeNull()
     d.extra = () => undefined
+    // it missed the answer with the server's signature: that is stored first here too
+    watch('/v1/tx/finalize', () => expect(isFullySigned(decodePsbt(rows()[0]!.server_ark_tx!))).toBe(true))
     await recover()
     expect(d.unspent(own).length).toBe(2)
     expect(rows()[0]!.state).toBe('finalized')
+  })
+
+  test('a server that shows us no signature of its own gets none of ours, whoever asks for the finalize', async () => {
+    d.dropFinalizes = 4
+    await failure(send())
+    const [row] = rows()
+    for (const stored of [null, row!.ark_tx]) {
+      temp.db.query('UPDATE offchain_submits SET server_ark_tx = ?').run(stored)
+      d.extra = (u) => (u.includes('/virtualTxs') ? Response.json({ txs: [row!.ark_tx] }) : undefined)
+      const before = d.calls.length
+      await recover()
+      expect(d.calls.length).toBe(before)
+      expect(rows()[0]!.state).toBe('open')
+      d.extra = () => undefined
+    }
+    await recover()
+    expect(rows()[0]!.state).toBe('finalized')
+    expect(isFullySigned(decodePsbt(rows()[0]!.server_ark_tx!))).toBe(true)
   })
 
   test('leaves a submit under a minute old to the call that made it', async () => {
