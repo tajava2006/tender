@@ -2,6 +2,7 @@ import type { WalletBalance } from '@arkade-os/sdk'
 import { html, raw, type RawHtml } from '../../lib/html'
 import type { RelayStatus } from '../../lib/relay_status'
 import type { ProofSyncSnapshot } from '../../exit/sync_service'
+import { invoiceForm } from './invoice'
 import { qrSvg } from '../qr'
 import { layout } from './layout'
 import { infraExplainer, renderInfraFragment } from './infra'
@@ -191,7 +192,7 @@ export function dashboardView(args: {
             </div>`
         : ''}
 
-      <h2>Receive — three ways to deposit</h2>
+      <h2>Receive</h2>
       <div class="receive-grid">
         <div class="receive-card">
           <h3>Ark address</h3>
@@ -201,10 +202,16 @@ export function dashboardView(args: {
         </div>
 
         <div class="receive-card">
+          <h3>Lightning invoice</h3>
+          ${invoiceForm()}
+          <p class="muted">Paid once, by any Lightning wallet, for exactly this amount. ${lnReceiveFeeNote()}</p>
+        </div>
+
+        <div class="receive-card">
           <h3>Lightning (CLINK noffer)</h3>
           <div class="qr-box">${raw(qrSvg(args.noffer))}</div>
           <pre>${args.noffer}</pre>
-          <p class="muted">Static, Nostr-native — no web server, no Lightning Address domain. A CLINK payer scans it, names an amount, and the invoice settles onto Ark. ${lnReceiveFeeNote()}</p>
+          <p class="muted">Static, Nostr-native — no web server, no Lightning Address domain. A CLINK payer scans it, names an amount, and the invoice settles onto Ark. No fee here either.</p>
           <p class="muted">Relay <code>${relay.url}</code> ${relayBadge} — the code embeds this one relay. If it keeps dropping, regenerate to mint a fresh one from your current outbox relay (this invalidates the code above, so update wherever you shared it).</p>
           <form method="post" action="/noffer/regenerate" onsubmit="return confirm('Regenerate the noffer? The current code will stop working.');">
             <button type="submit">Regenerate noffer</button>

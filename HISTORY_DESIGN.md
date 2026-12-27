@@ -34,8 +34,11 @@ remnant of a removed RPC. So the bridge keeps its own ledger.
   `noffer` (inserted settled by the CLINK ack funnel, *before* the receipt
   publish; the funnel retries until the publish succeeds and the
   `(kind, ref)` UNIQUE absorbs the reruns), `onboard` (the watcher below).
-  Web CLINK sends resolve to a bolt11 before /send/confirm, so they land as
-  `web_ln` — expected, not a gap.
+  Web CLINK and Lightning-address sends resolve to a bolt11 before /send/confirm,
+  so they land as `web_ln` — expected, not a gap.
+- **`invoice` (made on the dashboard) follows its swap.** Written pending when the
+  invoice is issued; `syncHistoryFromSources` closes it from `atomic_swaps`:
+  settled, expired (nobody paid), or failed (paid, not claimed in time, refunded).
 - **A web LN send whose await never settled it follows its swap.** One that came
   back unresolved, or was cut by a restart, stays pending until its
   `atomic_swaps` row ends; `syncHistoryFromSources()` then copies the outcome.

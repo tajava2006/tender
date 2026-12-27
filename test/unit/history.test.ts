@@ -8,6 +8,7 @@ import {
   listHistoryPage,
   parseHistoryCursor,
   recordArkSend,
+  recordInvoice,
   recordNofferReceive,
   recordNwcLn,
   recordOffboard,
@@ -20,6 +21,7 @@ import {
   syncHistoryFromSources,
   type HistoryRow,
 } from '../../src/history'
+import { SqliteAtomicSwapRepository, SwapDirection, type AtomicSwapState } from '../../src/atomic'
 import { createOffboard, markOffboardSettled } from '../../src/offboards'
 import { createPaidRefresh, failPaidRefresh, settlePaidRefresh, sweepInterruptedPaidRefreshes } from '../../src/paid_refreshes'
 import { openTempDb, type TempDb } from '../helpers/db'
@@ -290,5 +292,45 @@ describe('record helpers', () => {
     expect(row.txid).toBe('fund')
     expect(row.txid2).toBe('round-txid')
     expect(row.direction).toBe('in')
+  })
+})
+
+describe('an invoice made on the dashboard', () => {
+  const issue = (hash: string): SqliteAtomicSwapRepository => {
+    const repo = new SqliteAtomicSwapRepository(db)
+    repo.create({
+      id: `swap-${hash}`,
+      direction: SwapDirection.Receive,
+      paymentHash: hash,
+      state: 'invoice_issued',
+      amount: 500,
+      refundLocktime: 0,
+      invoice: 'lnbc1x',
+      preimage: '00',
+      scriptVersion: 2,
+    })
+    recordInvoice(db, { paymentHash: hash, amountSats: 500, description: 'tea' })
+    return repo
+  }
+  const after = (...states: AtomicSwapState[]): HistoryRow => {
+    const repo = issue('aa')
+    for (const s of states) expect(repo.transition('swap-aa', s)).not.toBe(false)
+    syncHistoryFromSources(db)
+    return allRows()[0]!
+  }
+
+  test('stays pending until its swap ends, also while the claim is under way', () => {
+    expect(after('funded', 'claimed')).toMatchObject({ kind: 'invoice', direction: 'in', state: 'pending', amount_msat: 500_000, description: 'tea' })
+  })
+  test('is settled with the swap', () => {
+    const row = after('funded', 'claimed', 'settled')
+    expect(row).toMatchObject({ state: 'settled', error: null })
+    expect(row.settled_at).toBeGreaterThan(1_700_000_000)
+  })
+  test('expires when nobody paid', () => {
+    expect(after('failed')).toMatchObject({ state: 'expired', error: null })
+  })
+  test('a payment we were not there to claim is failed, not expired', () => {
+    expect(after('refund_wait', 'refunded')).toMatchObject({ state: 'failed', error: expect.stringContaining('got the money back') })
   })
 })

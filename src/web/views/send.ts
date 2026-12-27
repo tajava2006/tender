@@ -231,7 +231,7 @@ export function sendView(args: {
             data-ln-max-hint="${lnMaxHint}">
         <label for="destination">Destination</label>
         <div class="scan-row">
-          <input type="text" id="destination" name="destination" placeholder="bolt11 · noffer · Ark address · onchain address"
+          <input type="text" id="destination" name="destination" placeholder="invoice · Lightning address · noffer · Ark address · onchain address"
                  autocomplete="off" required data-destination />
           ${args.canScan ? html`<button type="button" data-scan>Scan QR</button>` : ''}
         </div>
@@ -301,6 +301,8 @@ export function sendConfirmView(args: {
   isMax: boolean
   rows: { label: string; value: string }[]
   note?: string
+  /** What History calls the payment, when the invoice itself doesn't say. */
+  memo?: string
 }): RawHtml {
   return layout({
     title: 'Confirm send',
@@ -321,6 +323,7 @@ export function sendConfirmView(args: {
         <input type="hidden" name="destination" value="${args.destination}" />
         <input type="hidden" name="amount" value="${args.amountField}" />
         <input type="hidden" name="max" value="${args.isMax ? '1' : ''}" />
+        ${args.memo ? html`<input type="hidden" name="memo" value="${args.memo}" />` : ''}
         <p>
           <button type="submit">Confirm &amp; send</button>
           <a href="/send" style="margin-left:1em">Cancel</a>
@@ -468,6 +471,7 @@ const SEND_SCRIPT = `<script>
     var s = (v || '').trim().toLowerCase();
     if (!s) return null;
     if (s.indexOf('noffer1') === 0) return 'clink';
+    if (s.indexOf('@') > 0 || s.indexOf('lnurl') === 0) return 'lnurl';
     if (s.indexOf('ln') === 0) return 'lightning';
     if (s.indexOf('ark1') === 0 || s.indexOf('tark1') === 0) return 'ark';
     return 'onchain';
@@ -506,6 +510,15 @@ const SEND_SCRIPT = `<script>
       feeHint.textContent = form.getAttribute('data-ln-max-hint');
       return;
     }
+    if (r === 'lnurl') {
+      amountRow.style.display = '';
+      amount.required = true;
+      maxBtn.style.display = lnMax > 0 ? '' : 'none';
+      maxBtn.dataset.fill = String(lnMax);
+      railHint.textContent = 'Lightning address / LNURL — enter an amount. Its server is asked for an invoice, and you review that before sending.';
+      feeHint.textContent = form.getAttribute('data-ln-max-hint');
+      return;
+    }
     amountRow.style.display = '';
     amount.required = true;
     if (r === 'ark') {
@@ -524,7 +537,7 @@ const SEND_SCRIPT = `<script>
       feeHint.textContent = offboardMax > 0 ? 'Max sweeps everything minus the withdraw fee.' : 'Total minus fee is below dust — cannot offboard.';
     } else {
       maxBtn.style.display = 'none';
-      railHint.textContent = 'Paste an invoice, noffer, Ark address, or onchain address.';
+      railHint.textContent = 'Paste an invoice, Lightning address, noffer, Ark address, or onchain address.';
       feeHint.textContent = '';
     }
   }

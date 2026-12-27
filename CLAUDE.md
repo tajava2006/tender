@@ -73,8 +73,12 @@ src/
                                its first requests (browser engine only)
   destination.ts             — parseDestination: typed / pasted / scanned text
                                (bolt11, noffer, Ark, onchain, lightning:,
-                               BIP-21 with ark= / lightning=) → one bare
-                               destination + rail, or why not
+                               BIP-21 with ark= / lightning=, Lightning
+                               address / LNURL) → one bare destination +
+                               rail, or why not
+  lnurl.ts                   — LNURL-pay, payer side: a Lightning address or
+                               LNURL → an invoice of exactly the typed amount,
+                               asked for at /send's review (SEND_DESIGN §10)
   boarding_reads.ts          — the wallet's on-chain deposit reads made
                                lenient: an unreadable chain answers no
                                deposits, so settle/refresh, balance, boot and

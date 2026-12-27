@@ -61,8 +61,12 @@ pasted and scanned input alike, at review and again at confirm:
   lower case. Anything else is refused with a reason; it used to count as
   onchain, which a camera pointed at any odd code would have turned into an
   offboard review.
-- **`lightning:`** is stripped. LNURL, Lightning addresses and BOLT12 are named
-  in the refusal.
+- **An invoice without an amount is refused**, on every way in (user, 2026-12-27).
+  Its payee takes whatever arrives, so arkswapd could pay 1 sat, get the preimage
+  and claim everything we funded, unseen. An amount in the invoice is what makes
+  the payee refuse less; every other send leans on that.
+- **A Lightning address or an LNURL** (`lnurl1…`, `lnurlp:`): §10.
+- **`lightning:`** is stripped. BOLT12 is named in the refusal.
 - **`bitcoin:` (BIP-21)**, with `ark=` and `lightning=` beside the address: the
   cheapest one this wallet can pay. Ark only if the address is on our own Ark
   server (an offchain send reaches no other), then an invoice that has an
@@ -666,3 +670,26 @@ requested one — so a variable-priced quote is seen before paying.
 - **Sending a zap** (embedding a 9734) — paired with the receive-side zap, which
   is blocked on the SDK descriptionHash gap (ts-sdk#576). Phase 2.
 - `payer_data` / `expires_in_seconds` — optional fields, skipped in MVP.
+
+## 10. Lightning addresses and LNURL-pay
+
+The same framing as a noffer (§9): not a rail, a bolt11 to be asked for. The
+review step asks ([`lnurl.ts`](src/lnurl.ts)), shows the invoice, and the confirm
+step pays that invoice; an address sent straight to `/send/confirm` is refused.
+
+- `user@domain` → `https://domain/.well-known/lnurlp/user` (LUD-16); `lnurl1…`
+  and `lnurlp:` name their own URL (LUD-01, LUD-17). https only. A login or a
+  withdraw LNURL is refused by name.
+- **What is checked is the amount**: the invoice must ask for exactly what the
+  payer typed. Whom it pays is the service's word, as with any address; the review
+  names the server that was asked. `metadata` is only shown (LUD-06 no longer asks
+  wallets to compare it with the invoice's hash).
+- **On Android the request needs CORS.** LUD-01 asks services to allow browsers,
+  and those tried on 2026-12-27 do, on both requests: getalby.com,
+  walletofsatoshi.com, coinos.io, fountain.fm, rizful.com, zbd.gg, blink.sv,
+  stacker.news. One that doesn't can't be told from one that is down,
+  so the message says to ask for an invoice instead. No header of our own is sent:
+  it would cost a preflight.
+- The history row is a `web_ln` like any web send. The invoice rarely says whom it
+  is for, so the confirm page carries `to <address>` along as the description.
+- Not done: comments (LUD-12), success actions (LUD-09), Tor.

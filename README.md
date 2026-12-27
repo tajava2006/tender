@@ -5,7 +5,8 @@ wallet on the [Ark Protocol](https://arkadeos.com) that runs on your Android
 phone or your computer. It gives a nostr client (Amethyst, Damus, Primal, …)
 Lightning without a Lightning node to run or inbound liquidity to manage.
 Clients pay over NWC (`pay_invoice`) and can ask it for invoices
-(`make_invoice`); the wallet also has one fixed receive handle of its own, a
+(`make_invoice`); on its own page the wallet makes invoices too, pays Lightning
+addresses, and has one fixed receive handle, a
 [CLINK noffer](RECEIVE_DESIGN.md), for anyone to pay. Lightning goes through
 atomic swaps with the Ark server operator's swap service, `arkswapd` (in this
 repo) — both directions, any amount down to 1 sat.

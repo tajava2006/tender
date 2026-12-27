@@ -20,9 +20,9 @@ cross-refs `FEE_MODEL.md`.
 
 ## 1. Decisions
 
-- **Receive is a read/display surface, not an action tab.** Unlike send, receive
-  has no amount input and no `max` reasoning: you're handing out static handles
-  and letting the payer decide the amount. No inbound-liquidity concern at the
+- **Receive is a read/display surface, not an action tab.** Static handles, and
+  one small form for an invoice (below); no `max` reasoning. No
+  inbound-liquidity concern at the
   client either (that's the swap provider's problem, not the receiver's).
 - **Three static handles on the dashboard**, all fixed + copy + QR:
   1. **Ark address** (`wallet.getAddress()`) — offchain L2 deposits. Nothing to
@@ -30,10 +30,14 @@ cross-refs `FEE_MODEL.md`.
   2. **CLINK noffer** — the Lightning rail. Already built (§3).
   3. **Onchain boarding address** (`wallet.getBoardingAddress()`) — onchain →
      VTXO via native onboarding (§4–§5).
-- **No per-invoice LN UI.** We deliberately do *not* add an "enter amount → show
-  bolt11 QR" flow. The bet is that CLINK becomes the norm and most wallets gain
-  "pay a noffer" support; the payer scans the static noffer and names the amount.
-  Keeps the dashboard a set of static handles, not a form.
+- **A plain invoice, too (0.4.0).** The dashboard first had no "enter amount →
+  bolt11 QR" on the bet that wallets would learn to pay a noffer. Too few have,
+  so most other wallets had no way to pay this one. `POST /invoice`
+  goes through `issueInvoice` like every receive, writes an `invoice` history row
+  that follows its swap, and leads to `/invoice/<payment hash>`, which shows the
+  code while it can be paid and turns to "Received" over SSE (`invoice-paid`).
+  This wallet refuses to pay its own invoice (`sendLightning`): one payment hash
+  is one swap row.
 - **Onchain receive = native boarding, not Boltz chain swap** (§4). Consistency
   with the operator-funds story: boarded funds consolidate into arkd's pool.
 - **No pure onchain (non-Ark) receive yet.** A plain onchain address that stays
@@ -45,6 +49,7 @@ cross-refs `FEE_MODEL.md`.
 
 | Source | Rail | Mechanism | Onchain txs / cost |
 |---|---|---|---|
+| Lightning | invoice made on the dashboard | amount → `issueInvoice` → bolt11, paid once | 0 onchain; no fee (1:1) |
 | Lightning | CLINK noffer (+ NIP-57 zaps) | noffer → kind-21001 → `issueInvoice` (atomic receive on arkswapd) → Ark | 0 onchain; no fee (1:1) |
 | Ark address | offchain | `wallet.getAddress()` | instant, free |
 | onchain BTC | **native boarding** | `wallet.getBoardingAddress()` → fund → settlement round | 2 onchain (fund + round) |

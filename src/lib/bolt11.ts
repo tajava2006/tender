@@ -17,6 +17,14 @@ export interface DecodedInvoice {
   paymentHash: string
 }
 
+/**
+ * Why an invoice that leaves the amount to the payer isn't paid. Its payee takes
+ * whatever arrives (LND: "zero-valued invoice, it will always be enough"), so
+ * arkswapd could pay 1 sat, learn the preimage and claim all we funded, and
+ * nothing would show it. With an amount in the invoice the payee refuses less.
+ */
+export const NO_AMOUNT = 'this invoice names no amount — ask for one with the amount in it. Without it, the swap server could pay less than you send and you could not tell.'
+
 type Section = { name: string; value?: unknown }
 
 export const decodeInvoice = (invoice: string): DecodedInvoice => {

@@ -56,9 +56,20 @@ describe('parseDestination: bare forms', () => {
     expect(reason(BTC.slice(0, -1) + 'q')).toContain('not an invoice') // checksum
     expect(reason('tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx')).toContain('not an invoice') // testnet
     expect(reason(INVOICE.slice(0, -9))).toContain('damaged')
+    expect(reason(NO_AMOUNT)).toContain('names no amount')
+    expect(reason(`lightning:${NO_AMOUNT.toUpperCase()}`)).toContain('names no amount')
     expect(reason('noffer1qqqq')).toContain('invalid noffer')
-    expect(reason('someone@example.com')).toContain('LNURL')
-    expect(reason('lightning:LNURL1DP68GURN8GHJ7')).toContain('LNURL')
+    expect(reason('lightning:LNURL1DP68GURN8GHJ7')).toContain('damaged')
+    expect(reason('someone@abcdef.onion')).toContain('Tor')
+  })
+
+  test('a Lightning address and an LNURL ask for an amount', () => {
+    const LNURL = 'lnurl1dp68gurn8ghj7um9wfmxjcm99e3k7mf0v9cxj0m385ekvcenxc6r2c35xvukxefcv5mkvv34x5ekzd3ev56nyd3hxqurzepexejxxepnxscrvwfnv9nxzcn9xq6xyefhvgcxxcmyxymnserxfq5fns'
+    expect(parse('Someone@Example.com')).toEqual({ ok: true, rail: 'lnurl', destination: 'someone@example.com', needsAmount: true })
+    for (const raw of [LNURL, LNURL.toUpperCase(), `lightning:${LNURL.toUpperCase()}`]) {
+      expect(parse(raw)).toEqual({ ok: true, rail: 'lnurl', destination: LNURL, needsAmount: true })
+    }
+    expect(parse('lnurlp://pay.example/AbC')).toMatchObject({ rail: 'lnurl', destination: 'lnurlp://pay.example/AbC' })
   })
 })
 

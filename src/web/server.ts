@@ -1,6 +1,6 @@
 import { asRollbackJournal, type Db } from '../db'
 import type { Wallet, WalletBalance, RestArkProvider } from '@arkade-os/sdk'
-import { decodeInvoice } from '../lib/bolt11'
+import { decodeInvoice, NO_AMOUNT } from '../lib/bolt11'
 
 import type { Config } from '../config'
 import type { ServerOverrides } from '../config'
@@ -20,9 +20,11 @@ import { LnSendUnresolved, sendLightning, type LightningRails } from '../ln_send
 import {
   claimWebLnSend,
   failWebLn,
+  getInvoice,
   listHistoryPage,
   parseHistoryCursor,
   recordArkSend,
+  recordInvoice,
   recordOffboard,
   recordPaidRefresh,
   settleWebLn,
@@ -67,6 +69,9 @@ import {
 } from './views/exit_detail'
 import { buildExitStepper, probeExitStep } from '../exit/stepper'
 import { requestNofferInvoice, clinkErrorMessage } from '../clink/send'
+import { fetchJson, lnurlPayUrl, requestLnurlInvoice, type LnurlFetch } from '../lnurl'
+import { absoluteExpiry, issueInvoice } from '../ln_receive'
+import { invoiceView } from './views/invoice'
 import type { OutboxWatcher } from '../nostr/outbox'
 import type { NotifyFn } from '../nostr/notifier'
 import type { SseHub } from '../lib/sse'
@@ -252,6 +257,8 @@ export interface WebServerDeps {
   qrScanner?: () => Promise<string>
   /** Does a relay on this device answer (nostr/local_relay.ts)? Absent: never offered. */
   localRelay?: () => Promise<boolean>
+  /** How a Lightning address's server is asked; a test's stand-in. */
+  lnurlFetch?: LnurlFetch
 }
 
 /** The UI as a fetch handler; the host decides how requests reach it. */
@@ -281,6 +288,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
     openImage,
     qrScanner,
     localRelay = async () => false,
+    lnurlFetch = fetchJson,
     lostAccount,
     notify,
     validateServer = validateServerSet,
@@ -400,6 +408,14 @@ export function createWebApp(deps: WebServerDeps): WebApp {
       arkSigner = info?.signerPubkey
     }
     return parseDestination(raw, { network: cfg.network, lightning: ready.lightning !== undefined, arkSigner })
+  }
+
+  // What the payer asks a noffer or a Lightning address for. A string is the refusal.
+  const readLnAmount = async (ready: Extract<AppState, { mode: 'ready' }>, amountRaw: string, isMax: boolean): Promise<number | string> => {
+    if (!isMax) return parseSats(amountRaw) ?? 'enter an amount in whole sats'
+    // Counted again now: the page's number may be from before a payment.
+    const max = await currentLnMax(ready)
+    return 'reason' in max ? max.reason : max.sat
   }
 
   // Re-render the offboards fragment to every open tab. Called after a row is
@@ -663,6 +679,43 @@ export function createWebApp(deps: WebServerDeps): WebApp {
               infra: deps.infra?.snapshot(),
             }),
           )
+        },
+      },
+      '/invoice': {
+        POST: async (req) => {
+          const csrf = csrfGuard(req)
+          if (csrf) return csrf
+          const r = requireReady()
+          if (!r.ok) return r.response
+          const { lightning, wallet, arkServerUrl } = r.ready
+          const form = await req.formData()
+          const refuse = (error: string, status = 400): Response => htmlResponse(invoiceView({ error }), { status })
+          if (!lightning) return refuse('this wallet has no Lightning rail configured')
+          const amountSats = parseSats((form.get('amount') ?? '').toString())
+          if (amountSats === null) return refuse('enter an amount in whole sats')
+          const description = (form.get('description') ?? '').toString().trim()
+          if (new TextEncoder().encode(description).length > MAX_DESCRIPTION_BYTES) return refuse('the description is too long for an invoice')
+          try {
+            const issued = await issueInvoice({ wallet, arkswapdUrl: lightning.arkswapdUrl, arkServerUrl, db }, { amountSats, description: description || undefined })
+            recordInvoice(db, { paymentHash: issued.paymentHash, amountSats, description: description || null })
+            return seeOther(`/invoice/${issued.paymentHash}`)
+          } catch (err) {
+            console.warn(`invoice: ${amountSats} sats not issued: ${errMsg(err)}`)
+            return refuse(`No invoice right now: ${errMsg(err)}`, 502)
+          }
+        },
+      },
+      '/invoice/:hash': {
+        GET: (req) => {
+          const g = readGuard(req)
+          if (g) return g
+          const r = requireReady()
+          if (!r.ok) return r.response
+          syncHistoryFromSources(db)
+          const row = getInvoice(db, req.params.hash!)
+          const bolt11 = new SqliteAtomicSwapRepository(db).getByPaymentHash(req.params.hash!)?.invoice
+          if (!row || !bolt11) return new Response('Not Found', { status: 404 })
+          return htmlResponse(invoiceView({ row, bolt11, expiresAt: absoluteExpiry(bolt11) }))
         },
       },
       '/exit': {
@@ -1351,16 +1404,9 @@ export function createWebApp(deps: WebServerDeps): WebApp {
             // fixed-price.
             let amountSats: number | undefined
             if (parsed.needsAmount) {
-              if (isMax) {
-                // Counted again now: the page's number may be from before a payment.
-                const max = await currentLnMax(ready)
-                if ('reason' in max) return sendError('clink', max.reason)
-                amountSats = max.sat
-              } else {
-                const a = parseSats(amountRaw)
-                if (a === null) return sendError('clink', 'amount is required for this offer (sats)')
-                amountSats = a
-              }
+              const amount = await readLnAmount(ready, amountRaw, isMax)
+              if (typeof amount === 'string') return sendError('clink', amount)
+              amountSats = amount
             }
             let result = await requestNofferInvoice({ pool: ready.pool, noffer: destination, amountSats })
             // code 3 (expired/moved) with a forwarding `latest` → retry once.
@@ -1385,6 +1431,38 @@ export function createWebApp(deps: WebServerDeps): WebApp {
                   ...lnFeeRows(clinkPreview),
                 ],
                 note: `Resolved from a CLINK noffer to a Lightning invoice. Confirm pays the invoice. ${drains ? LN_DRAIN_NOTE : lnRailNote(clinkPreview)}`,
+              }),
+            )
+          }
+
+          if (rail === 'lnurl') {
+            if (!ready.lightning) return sendError('lnurl', 'this wallet has no Lightning rail configured')
+            const amount = await readLnAmount(ready, amountRaw, isMax)
+            if (typeof amount === 'string') return sendError('lnurl', amount)
+            const payee = destination.includes('@') ? destination : new URL(lnurlPayUrl(destination)!).hostname
+            let asked: Awaited<ReturnType<typeof requestLnurlInvoice>>
+            try {
+              asked = await requestLnurlInvoice(lnurlPayUrl(destination)!, amount, lnurlFetch)
+            } catch (err) {
+              return sendError('lnurl', errMsg(err))
+            }
+            const preview = await previewInvoice(ready, asked.bolt11)
+            if (typeof preview === 'string') return sendError('lnurl', `${asked.domain}'s invoice: ${preview}`)
+            return htmlResponse(
+              sendConfirmView({
+                title: 'Lightning payment',
+                destination: asked.bolt11, // confirm pays the resolved invoice
+                amountField: '',
+                isMax: false,
+                memo: `to ${payee}`,
+                rows: [
+                  { label: 'To', value: payee },
+                  { label: 'Asked at', value: asked.domain },
+                  { label: 'Description', value: asked.description || '—' },
+                  { label: 'Amount', value: fmtSats(amount) },
+                  ...lnFeeRows(preview),
+                ],
+                note: `${asked.domain} made the invoice. Confirm pays it. ${isMax ? LN_DRAIN_NOTE : lnRailNote(preview)}`,
               }),
             )
           }
@@ -1512,6 +1590,9 @@ export function createWebApp(deps: WebServerDeps): WebApp {
           const amountRaw = (form.get('amount') ?? '').toString()
           const isMax = (form.get('max') ?? '').toString() === '1'
 
+          // The review turns these into the invoice it shows; only that is payable.
+          if (rail === 'clink' || rail === 'lnurl') return sendError(rail, 'review it first — this step pays the invoice the review got')
+
           if (rail === 'lightning') {
             let decoded
             try {
@@ -1525,7 +1606,7 @@ export function createWebApp(deps: WebServerDeps): WebApp {
             const claim = claimWebLnSend(db, {
               paymentHash: decoded.paymentHash,
               amountMsat: (decoded.amountSats ?? 0) * 1000,
-              description: decoded.description || null,
+              description: (form.get('memo') ?? '').toString().slice(0, 200) || decoded.description || null,
             })
             if (claim !== 'claimed') {
               return htmlResponse(
@@ -1986,7 +2067,7 @@ async function previewInvoice(ready: { lightning?: LightningRails }, invoice: st
   } catch (err) {
     return `invalid invoice: ${(err instanceof Error ? err.message : String(err))}`
   }
-  if (!preview.amountSats || preview.amountSats <= 0) return '0-amount invoices are not supported'
+  if (!preview.amountSats || preview.amountSats <= 0) return NO_AMOUNT
   return preview
 }
 
@@ -2000,6 +2081,9 @@ async function currentLnMax(ready: { lightning?: LightningRails; wallet: Wallet;
   ])
   return lnMax(classifyVtxos(vtxos, info.dust), feePercent)
 }
+
+/** What a BOLT11 `d` field holds: 639 bytes. */
+const MAX_DESCRIPTION_BYTES = 639
 
 const LN_DRAIN_NOTE =
   'This is the whole balance: nothing comes back as change. If it is refused, some coins are too close to expiry to fund a swap — Refresh, then try again. If the payment fails, the funds come back.'

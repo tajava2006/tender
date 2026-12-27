@@ -145,6 +145,39 @@ describe.skipIf(!ARKSWAPD_URL)('the bridge process over NWC on regtest', () => {
     await Bun.sleep(500)
   })
 
+  // The dashboard's own invoice, paid by a wallet that isn't ours: LND's HTLC,
+  // arkswapd's funding, our claim, and the open page hearing of it.
+  for (const amount of [21, 1_500]) {
+    test(`an invoice made on the dashboard is paid from outside: ${amount} sats`, async () => {
+      const made = await form('/invoice', { amount: String(amount), description: `tea ${amount}` })
+      expect(made.status).toBe(303)
+      const path = made.headers.get('location')!
+      const open = await page(path)
+      expect(open).toContain('Waiting for payment')
+      const bolt11 = open.match(/data-copy="(lnbcrt[0-9a-z]+)"/)![1]!
+      const decoded = peer('decodepayreq', bolt11)
+      expect([Number(decoded.num_satoshis), decoded.description]).toEqual([amount, `tea ${amount}`])
+
+      const events = new AbortController()
+      const heard = (async () => {
+        const reader = (await fetch(`${BASE}/events`, { signal: events.signal })).body!.pipeThrough(new TextDecoderStream()).getReader()
+        for (let seen = ''; ; ) {
+          const { value, done } = await reader.read()
+          if (done) return false
+          seen += value
+          if (seen.includes('invoice-paid') && seen.includes(decoded.payment_hash)) return true
+        }
+      })().catch(() => false)
+      peerPays(bolt11)
+      const received = async () => ((await page(path)).includes('Received') ? true : undefined)
+      await waitFor('the page to say Received', received, 60_000)
+      expect(await Promise.race([heard, Bun.sleep(5_000).then(() => 'silent')])).toBe(true)
+      events.abort()
+      await waitFor('the payer to see it settled', () => peer('listpayments').payments.some((p: any) => p.payment_hash === decoded.payment_hash && p.status === 'SUCCEEDED') || undefined, 60_000)
+      expect(await page('/history')).toContain(`tea ${amount}`)
+    }, 180_000)
+  }
+
   test('get_info advertises the LN methods', async () => {
     const r = await nwc('get_info')
     expect(r.result.methods).toEqual(expect.arrayContaining(['pay_invoice', 'make_invoice', 'lookup_invoice', 'list_transactions', 'get_balance']))

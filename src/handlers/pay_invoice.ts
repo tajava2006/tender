@@ -1,5 +1,5 @@
 import type { Db } from '../db'
-import { decodeInvoice } from '../lib/bolt11'
+import { decodeInvoice, NO_AMOUNT } from '../lib/bolt11'
 import type { Wallet } from '@arkade-os/sdk'
 
 import { cycleSpentMsat } from '../lib/budget'
@@ -47,7 +47,7 @@ export async function handlePayInvoice(
     throw new NwcError('OTHER', `invalid BOLT11 invoice: ${(err as Error).message}`)
   }
   if (!decoded.amountSats || decoded.amountSats <= 0) {
-    throw new NwcError('OTHER', '0-amount invoices are not supported (specify amount in invoice)')
+    throw new NwcError('OTHER', NO_AMOUNT)
   }
   const invoiceMsat = satsToMsats(decoded.amountSats)
 

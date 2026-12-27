@@ -3,7 +3,7 @@ import type { Wallet } from '@arkade-os/sdk'
 import type { SendTerms } from 'arkswap-core'
 import { SqliteAtomicSwapRepository, SwapDirection } from './atomic'
 import { AtomicInsufficientFunds, atomicSend } from './atomic/send'
-import { decodeInvoice } from './lib/bolt11'
+import { decodeInvoice, NO_AMOUNT } from './lib/bolt11'
 import type { NotifyFn } from './nostr/notifier'
 
 /** The Lightning rail: arkswapd, for every amount (D11). Absent ⇒ the bridge runs Ark-only. */
@@ -66,8 +66,11 @@ export async function sendLightning(deps: LnSendDeps, invoice: string): Promise<
   } catch (e) {
     throw new LnSendRefused(`invalid BOLT11 invoice: ${(e as Error).message}`)
   }
+  if (new SqliteAtomicSwapRepository(deps.db).getByPaymentHash(decoded.paymentHash)?.direction === SwapDirection.Receive) {
+    throw new LnSendRefused("this is this wallet's own invoice — it can't pay itself")
+  }
   const sats = decoded.amountSats ?? 0
-  if (sats <= 0) throw new LnSendRefused('0-amount invoices are not supported')
+  if (sats <= 0) throw new LnSendRefused(NO_AMOUNT)
 
   try {
     const r = await atomicSend(

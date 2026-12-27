@@ -12,6 +12,7 @@ import type { OutboxWatcher } from '../../src/nostr/outbox'
 import { SseHub } from '../../src/lib/sse'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { listPaidRefreshes } from '../../src/paid_refreshes'
+import { SqliteAtomicSwapRepository } from '../../src/atomic'
 import { openTempDb, type TempDb } from '../helpers/db'
 import type { ProofSyncService } from '../../src/exit/sync_service'
 import type { ExitEngine } from '../../src/exit/engine'
@@ -29,6 +30,7 @@ import { decryptContent, encryptContent } from '../../src/nostr/crypto'
 import {
   INVOICE_2000_SAT,
   emptyBalance,
+  invoiceWithHash,
   makeArkProviderStub,
   makeSwrCaches,
   makeWalletStub,
@@ -139,13 +141,22 @@ const CFG: Config = {
   httpPort: 0,
 }
 
-// arkswapd's fee-rule endpoint, all the /send review asks of it.
+// arkswapd's fee rule, all the /send review asks of it, and its receive/init.
 const FAKE_ARKSWAPD = Bun.serve({
   port: 0,
-  fetch: (req) =>
-    new URL(req.url).pathname === '/v1/swap/send/fees'
-      ? Response.json({ feePercent: 0.002 })
-      : new Response('not found', { status: 404 }),
+  fetch: async (req) => {
+    const { pathname } = new URL(req.url)
+    if (pathname === '/v1/swap/send/fees') return Response.json({ feePercent: 0.002 })
+    if (pathname === '/v1/swap/receive/init') {
+      const { amount, paymentHash, scriptVersion, description } = (await req.json()) as { amount: number; paymentHash: string; scriptVersion: number; description?: string }
+      if (description === 'no float') return Response.json({ error: 'cannot fund this right now' }, { status: 503 })
+      return Response.json(
+        { swapId: `r-${paymentHash.slice(0, 8)}`, invoice: invoiceWithHash(paymentHash), script: amount >= 330 ? 'vhtlc' : 'atomic4', scriptVersion },
+        { status: 201 },
+      )
+    }
+    return new Response('not found', { status: 404 })
+  },
 })
 
 // Pre-built ready-mode AppState so the web server skips the /setup gate.
@@ -180,6 +191,7 @@ describe('web server', () => {
   let web: WebServer
   let base: string
   let localRelayUp = false
+  let lnurlAnswers: Record<string, unknown> = {}
 
   beforeAll(async () => {
     temp = openTempDb()
@@ -191,6 +203,10 @@ describe('web server', () => {
       outbox: STUB_OUTBOX,
       bootReady: async () => {},
       localRelay: async () => localRelayUp,
+      lnurlFetch: async (url) => {
+        if (!(url in lnurlAnswers)) throw new TypeError(`nothing at ${url}`)
+        return lnurlAnswers[url]
+      },
     })
     base = web.url
   })
@@ -584,6 +600,90 @@ describe('web server', () => {
       expect(await res.text()).toContain('not an invoice')
     }
     expect(temp.db.query<{ c: number }, []>(`SELECT COUNT(*) AS c FROM offboards`).get()?.c).toBe(0)
+  })
+
+  describe('a Lightning address', () => {
+    const post = (path: string, fields: Record<string, string>) => fetch(`${base}${path}`, { method: 'POST', body: new URLSearchParams(fields) })
+    const offer = { tag: 'payRequest', callback: 'https://pay.example/cb', minSendable: 1_000, maxSendable: 10_000_000, metadata: '[["text/plain","tea <b>"]]' }
+    const rows = () => temp.db.query<{ n: number }, []>('SELECT (SELECT count(*) FROM history) + (SELECT count(*) FROM offboards) AS n').get()!.n
+    afterEach(() => {
+      lnurlAnswers = {}
+    })
+
+    test('is reviewed as the invoice its server made', async () => {
+      lnurlAnswers = { 'https://pay.example/.well-known/lnurlp/alice': offer, 'https://pay.example/cb?amount=2000000': { pr: INVOICE_2000_SAT } }
+      const res = await post('/send', { destination: 'Alice@pay.example', amount: '2000' })
+      const body = await res.text()
+      expect(res.status).toBe(200)
+      expect(body).toContain(`name="destination" value="${INVOICE_2000_SAT}"`)
+      expect(body).toContain('name="memo" value="to alice@pay.example"')
+      expect(body).toContain('tea &lt;b&gt;')
+      expect(body).toContain('2,000 sats')
+    })
+
+    test('a server that asks for another amount, or none that answers, stops at the review', async () => {
+      lnurlAnswers = { 'https://pay.example/.well-known/lnurlp/alice': offer, 'https://pay.example/cb?amount=3000000': { pr: INVOICE_2000_SAT } }
+      for (const [fields, why] of [
+        [{ destination: 'alice@pay.example', amount: '3000' }, 'instead of 3,000'],
+        [{ destination: 'alice@pay.example', amount: '' }, 'enter an amount'],
+        [{ destination: 'bob@pay.example', amount: '3000' }, 'no usable answer'],
+      ] as const) {
+        const res = await post('/send', fields)
+        expect(res.status).toBe(400)
+        expect(await res.text()).toContain(why)
+      }
+    })
+
+    test('the confirm step pays invoices only: an address or a noffer there moves nothing', async () => {
+      const before = rows()
+      for (const destination of ['alice@pay.example', nofferEncode({ pubkey: 'ab'.repeat(32), relay: 'wss://r', offer: 'o', priceType: OfferPriceType.Spontaneous })]) {
+        const res = await post('/send/confirm', { destination, amount: '5000' })
+        expect(res.status).toBe(400)
+        expect(await res.text()).toContain('review it first')
+      }
+      expect(rows()).toBe(before)
+    })
+  })
+
+  describe('an invoice made here', () => {
+    const create = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
+      fetch(`${base}/invoice`, { method: 'POST', body: new URLSearchParams(fields), headers, redirect: 'manual' })
+    const invoices = () => temp.db.query<{ n: number }, []>(`SELECT count(*) AS n FROM history WHERE kind = 'invoice'`).get()!.n
+
+    test('the dashboard has the form', async () => {
+      expect(await (await fetch(`${base}/`)).text()).toContain('action="/invoice"')
+    })
+
+    test('leads to its own page, is in History, and turns to Received with its swap', async () => {
+      const res = await create({ amount: '500', description: 'two <teas>' })
+      expect(res.status).toBe(303)
+      const path = res.headers.get('location')!
+      expect(path).toMatch(/^\/invoice\/[0-9a-f]{64}$/)
+      const hash = path.split('/').pop()!
+      const page = async () => (await fetch(`${base}${path}`)).text()
+      const open = await page()
+      expect(open).toContain('500 sats')
+      expect(open).toContain('two &lt;teas&gt;')
+      expect(open).toContain(`data-invoice="${hash}"`)
+      expect(open).not.toContain('Received')
+
+      const repo = new SqliteAtomicSwapRepository(temp.db)
+      for (const s of ['funded', 'claimed', 'settled'] as const) repo.transition(repo.getByPaymentHash(hash)!.id, s)
+      expect(await page()).toContain('Received')
+      expect(await (await fetch(`${base}/history`)).text()).toContain('two &lt;teas&gt;')
+    })
+
+    test('refused without an amount, from another site, or when arkswapd has none to give', async () => {
+      const before = invoices()
+      for (const amount of ['', '0', '-5', '1.5', 'x']) expect((await create({ amount })).status).toBe(400)
+      expect((await create({ amount: '5', description: 'é'.repeat(320) })).status).toBe(400)
+      expect((await create({ amount: '500' }, { origin: 'https://evil.example' })).status).toBe(403)
+      const dry = await create({ amount: '500', description: 'no float' })
+      expect(dry.status).toBe(502)
+      expect(await dry.text()).toContain('cannot fund this right now')
+      expect(invoices()).toBe(before)
+      expect((await fetch(`${base}/invoice/${'0'.repeat(64)}`)).status).toBe(404)
+    })
   })
 
   test('POST /send/parse says what a scanned code is', async () => {

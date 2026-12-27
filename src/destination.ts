@@ -3,7 +3,8 @@ import { hex } from '@scure/base'
 import { Address } from '@scure/btc-signer'
 import type { Network } from './config'
 import { nofferDecode, OfferPriceType } from './clink/nip19_offer'
-import { decodeInvoice } from './lib/bolt11'
+import { decodeInvoice, NO_AMOUNT } from './lib/bolt11'
+import { lnurlPayUrl } from './lnurl'
 
 // What the Send tab was given — typed, pasted or read off a QR code — turned
 // into one destination on one rail. Both ways in go through here, and so does
@@ -11,8 +12,9 @@ import { decodeInvoice } from './lib/bolt11'
 
 // 'clink' is a noffer (CLINK Offers): not a payment rail of its own, but a
 // deferred bolt11 source — the review step resolves it to an invoice and then
-// pays it over Lightning. See SEND_DESIGN.md §9.
-export type Rail = 'lightning' | 'ark' | 'onchain' | 'clink'
+// pays it over Lightning. See SEND_DESIGN.md §9. 'lnurl' is the same for a
+// Lightning address or an LNURL (§10).
+export type Rail = 'lightning' | 'ark' | 'onchain' | 'clink' | 'lnurl'
 
 export interface DestinationContext {
   network: Network
@@ -30,7 +32,7 @@ export type ParsedDestination =
   | {
       ok: true
       rail: Rail
-      /** The bare invoice / noffer / address: no URI scheme, bech32 in lower case. */
+      /** The bare invoice / noffer / address: no URI scheme (but lnurlp:, which is the form itself), bech32 in lower case. */
       destination: string
       /** The payer types the amount: not fixed by an invoice or a fixed-price offer. */
       needsAmount: boolean
@@ -66,21 +68,24 @@ function parseBare(text: string, network: Network): ParsedDestination {
       return no(`invalid noffer: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
-  if (lower.startsWith('lnurl1') || /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(dest)) {
-    return no('LNURL and Lightning addresses are not supported — ask for an invoice')
+  try {
+    if (lnurlPayUrl(dest) !== null) return { ok: true, rail: 'lnurl', destination: lower.startsWith('lnurlp:') ? dest : lower, needsAmount: true }
+  } catch (err) {
+    return no(err instanceof Error ? err.message : String(err))
   }
   if (lower.startsWith('lno1')) return no('BOLT12 offers are not supported — ask for an invoice')
   if (/^ln(bc|tb|sb)/.test(lower)) {
+    let amountSats: number
     try {
-      decodeInvoice(dest)
-      return { ok: true, rail: 'lightning', destination: dest, needsAmount: false }
+      amountSats = decodeInvoice(dest).amountSats
     } catch {
       return no('this Lightning invoice is damaged or incomplete')
     }
+    return amountSats > 0 ? { ok: true, rail: 'lightning', destination: dest, needsAmount: false } : no(NO_AMOUNT)
   }
   if (isValidArkAddress(dest)) return { ok: true, rail: 'ark', destination: dest, needsAmount: true }
   if (isOnchainAddress(dest, network)) return { ok: true, rail: 'onchain', destination: dest, needsAmount: true }
-  return no('not an invoice, noffer, Ark address or onchain address this wallet can pay')
+  return no('not an invoice, Lightning address, noffer, Ark address or onchain address this wallet can pay')
 }
 
 function isOnchainAddress(address: string, network: Network): boolean {
@@ -116,7 +121,7 @@ function parseBitcoinUri(rest: string, ctx: DestinationContext): ParsedDestinati
 
   const ln = parseBare(params.get('lightning') ?? '', ctx.network)
   // An invoice without an amount can't be paid here, the address beside it can.
-  if (ctx.lightning && ln.ok && ln.rail === 'lightning' && decodeInvoice(ln.destination).amountSats > 0) return ln
+  if (ctx.lightning && ln.ok && ln.rail === 'lightning') return ln
 
   const onchain = parseBare(address, ctx.network)
   if (onchain.ok && onchain.rail === 'onchain') return { ...onchain, amountSats }
