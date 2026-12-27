@@ -13,6 +13,8 @@ import type { Db } from './db'
 //             until its receipt publishes — ON CONFLICT DO NOTHING makes
 //             those retries idempotent
 //   web_ln    invoice payment hash
+//   invoice   invoice payment hash — one made on the dashboard; follows its
+//             atomic_swaps row (syncHistoryFromSources)
 //   ark_send  ark txid on success, NULL on failure (no natural key)
 //   onboard   funding outpoint "txid:vout"
 //   refresh   paid_refreshes.id (stringified) — same mirror treatment. Only a
@@ -22,7 +24,7 @@ import type { Db } from './db'
 // Everything here is display bookkeeping — no money path depends on a
 // history row existing, so callers treat these as best-effort.
 
-export type HistoryKind = 'nwc_ln' | 'web_ln' | 'noffer' | 'ark_send' | 'onboard' | 'offboard' | 'refresh'
+export type HistoryKind = 'nwc_ln' | 'web_ln' | 'invoice' | 'noffer' | 'ark_send' | 'onboard' | 'offboard' | 'refresh'
 export type HistoryState = 'pending' | 'settled' | 'failed' | 'expired'
 
 export interface HistoryRow {
@@ -101,6 +103,21 @@ export function recordNwcLn(
     createdAt: args.createdAt,
   })
 }
+
+/** An invoice made on the dashboard, before it is shown. */
+export function recordInvoice(db: Db, args: { paymentHash: string; amountSats: number; description?: string | null }): void {
+  insert(db, {
+    kind: 'invoice',
+    direction: 'in',
+    state: 'pending',
+    amountMsat: args.amountSats * 1000,
+    description: args.description,
+    ref: args.paymentHash,
+  })
+}
+
+export const getInvoice = (db: Db, paymentHash: string): HistoryRow | null =>
+  db.query<HistoryRow, [string]>(`SELECT * FROM history WHERE kind = 'invoice' AND ref = ?`).get(paymentHash)
 
 /**
  * CLINK noffer/zap receive — inserted settled, from the ack funnel
@@ -307,6 +324,17 @@ export function syncHistoryFromSources(db: Db): void {
      WHERE history.kind = 'web_ln' AND history.state = 'pending' AND history.ref = s.payment_hash
        AND s.direction = 'send' AND s.state IN ('claimed', 'refunded', 'cancelled', 'failed')
        AND s.updated_at / 1000 > history.created_at`,
+  ).run()
+  // 'failed' = nobody paid it in time (sweepExpiredAtomicReceives); 'refunded' =
+  // somebody did, and we weren't there to claim it before it went back.
+  db.query(
+    `UPDATE history SET
+       state = CASE s.state WHEN 'settled' THEN 'settled' WHEN 'refunded' THEN 'failed' ELSE 'expired' END,
+       error = CASE s.state WHEN 'refunded' THEN 'paid, but this wallet did not claim it in time — the payer got the money back' END,
+       settled_at = s.updated_at / 1000
+     FROM atomic_swaps s
+     WHERE history.kind = 'invoice' AND history.state = 'pending' AND history.ref = s.payment_hash
+       AND s.direction = 'receive' AND s.state IN ('settled', 'refunded', 'failed')`,
   ).run()
   // a refresh that failed cost nothing
   db.query(

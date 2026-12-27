@@ -51,6 +51,7 @@ import {
   outboxPanelPayload,
 } from './lib/relay_status'
 import { renderBalanceFragment, renderExitReadinessFragment } from './web/views/dashboard'
+import { INVOICE_PAID } from './web/views/invoice'
 import { renderInfraFragment } from './web/views/infra'
 import { createInfraHealth, observeCalls } from './infra_health'
 import { renderBreakdownFragment } from './web/views/send'
@@ -453,6 +454,7 @@ export async function createBridge(p: Platform): Promise<Bridge> {
               void sendClinkAck(ackDeps, hash).catch((err) =>
                 console.error('clink: inline ack failed:', err),
               )
+              sseHub.broadcast('invoice-paid', { paymentHash: hash, html: INVOICE_PAID.value })
             }
           })
           .catch((err) =>

@@ -9,6 +9,7 @@ import { copyable, localTime } from './ui'
 const KIND_LABEL: Record<HistoryRow['kind'], string> = {
   nwc_ln: 'NWC · LN',
   web_ln: 'Web · LN',
+  invoice: 'Invoice',
   noffer: 'noffer / zap',
   ark_send: 'Ark',
   onboard: 'Onchain in',

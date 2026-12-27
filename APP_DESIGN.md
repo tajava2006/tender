@@ -575,8 +575,9 @@ results are in §3.
 ### 7.1 Outbound HTTP and CORS
 
 The worker's origin is `https://appassets.androidplatform.net`, so every
-cross-origin fetch needs CORS. The bridge does no LNURL — the CLINK offer is
-Nostr-native — so the set of servers is small:
+cross-origin fetch needs CORS. The wallet's own servers are few (a Lightning
+address is asked at whatever server it names, which LUD-01 tells to allow
+browsers — SEND_DESIGN §10):
 
 | server | today | needed |
 |---|---|---|

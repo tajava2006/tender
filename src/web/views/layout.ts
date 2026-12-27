@@ -259,6 +259,7 @@ const LIVE_SCRIPT = `<script>
   on('infra-status', function (d) { swap('[data-infra]', d.html) })
   on('exit-readiness', function (d) { swap('[data-exit-readiness]', d.html) })
   on('send-breakdown', function (d) { swap('[data-breakdown]', d.html) })
+  on('invoice-paid', function (d) { swap('[data-invoice="' + String(d.paymentHash) + '"]', d.html) })
   on('offboards-update', function (d) { swap('[data-offboards]', d.html) })
   // Degraded ↔ ready flips restructure the whole page — reload instead of
   // fragment-swapping (docs/archive/EXIT_PLAN.md #07).
