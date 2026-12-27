@@ -12,9 +12,11 @@ import {
 } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import type { Config } from './config'
+import type { Db } from './db'
 import { tolerateBoardingReads, type BoardingReads } from './boarding_reads'
 import { observeCalls } from './infra_health'
 import { tapIntentRegistration, type IntentTap } from './refresh'
+import { journalSubmits } from './submits'
 
 export interface ArkContext {
   identity: SingleKey
@@ -63,6 +65,8 @@ export const VTXO_RENEW_THRESHOLD_SECONDS = 3600
 // accepted any ASP.
 export const MIN_CHECKPOINT_EXIT_DELAY_SECONDS = 86016n
 
+const INFO_TTL_MS = 600_000
+
 /**
  * Throws (→ degraded boot, same message prefix the SDK used) when the ASP's
  * checkpoint exit delay is below our floor or not time-based. Mainnet-class
@@ -84,6 +88,8 @@ export async function initArkWallet(
   hooks: {
     /** Each provider call's reachability — the dashboard's services panel (src/infra_health.ts). */
     observe?: (key: 'ark' | 'chain', ok: boolean, err?: unknown) => void
+    /** Where the wallet's submits are written down (src/submits.ts); without it a send cut off halfway stays that way. */
+    db?: Db
   } = {},
 ): Promise<ArkContext> {
   const identity = SingleKey.fromPrivateKey(privateKey)
@@ -95,20 +101,21 @@ export async function initArkWallet(
   const restOperator = new RestOperatorProvider(cfg.arkServerUrl)
   observe('ark', restOperator)
   const intentTap = tapIntentRegistration(restOperator)
-  // The server's info is kept for a minute: a payment reads it up to twice (the
-  // send itself, then the SDK when the funding leaves change) and each read is
-  // a round trip through the operator's tunnel. The SDK's renewal poll asks
-  // about once a minute, so it is usually there already. Staleness is caught
-  // before money moves: every spend carries the digest of the info this same
+  const indexerProvider = new RestIndexerProvider(cfg.arkServerUrl)
+  observe('ark', indexerProvider)
+  if (hooks.db) journalSubmits(hooks.db, restOperator, indexerProvider, { patient: true })
+  // The server's info is kept: a payment reads it up to twice (the send itself,
+  // then the SDK when the funding leaves change) and each read is a round trip
+  // through the operator's tunnel. The SDK's renewal poll asks about once a
+  // minute, so it is renewed there and not in front of a payment. Staleness is
+  // caught before money moves: every spend carries the digest of the info this same
   // provider last read, and arkd refuses a digest that is no longer its own.
   // Info read anywhere else has no such check — a send must use this provider.
-  const operatorProvider = new CachingOperatorProvider(restOperator)
+  const operatorProvider = new CachingOperatorProvider(restOperator, INFO_TTL_MS)
   if (cfg.network !== 'regtest') assertCheckpointExitDelay(await operatorProvider.getInfo())
 
   const onchainProvider = new EsploraProvider(cfg.esploraUrls[0]!)
   observe('chain', onchainProvider)
-  const indexerProvider = new RestIndexerProvider(cfg.arkServerUrl)
-  observe('ark', indexerProvider)
 
   const wallet = await Wallet.create({
     identity,
@@ -140,6 +147,12 @@ export async function initArkWallet(
     // deprecatedSignerMigration fall back to their defaults (the SDK reads each
     // field with `?? DEFAULT_SETTLEMENT_CONFIG.*`). Seconds, not ms.
     settlementConfig: { vtxoThreshold: VTXO_RENEW_THRESHOLD_SECONDS },
+    // Submit first, sign the checkpoints once the server's signature on the ark
+    // tx is verified, then finalize. The SDK's default sends signed checkpoints
+    // along with the submit, one round trip less — and a server that keeps them
+    // without giving its own signature can take the whole coin after a day, with
+    // nothing in our hands to stop it (F46).
+    oneShotSubmit: false,
   })
 
   const boardingReads = tolerateBoardingReads(wallet)

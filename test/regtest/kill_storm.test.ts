@@ -15,8 +15,10 @@ import { decryptContent, encryptContent } from '../../src/nostr/crypto'
 // more often than a desktop. The real bridge process on the regtest-swap
 // harness, paying and receiving over NIP-47, is killed with SIGKILL mid-swap —
 // half the rounds the moment the bridge has written a chosen swap state (a
-// pay's NWC row, init, funded, ln_inflight, replied — the NWC row settled while
-// the claim bookkeeping still runs behind the reply; a receive's funded, claimed), the
+// pay's NWC row, init, submitted — the funding went out and nothing came back
+// yet, finalizing — our checkpoint signatures are stored and on their way beside
+// the hand-off to arkswapd, ln_inflight, replied — the NWC row settled while the
+// claim bookkeeping still runs behind the reply; a receive's funded, claimed), the
 // rest at a random time within a swap's span — sometimes again during the
 // restart's own reconcile. After every round the money invariants are
 // checked against Lightning's own record (lnd-peer, the other end of every
@@ -24,7 +26,7 @@ import { decryptContent, encryptContent } from '../../src/nostr/crypto'
 //
 //   - a payment lnd-peer saw complete is a settled row, with the preimage
 //     that hashes to it; one it didn't is no row, or a failed/expired one
-//   - no row is left pending
+//   - no row is left pending, and no offchain tx left unfinished
 //   - the wallet balance is the starting balance plus what the settled rows
 //     say moved, fees included — nothing lost, nothing paid twice
 //
@@ -109,7 +111,8 @@ interface Round {
 // 'replied' is a window, not a swap state: the send has answered (its NWC row
 // settled) while 'claimed' and the vault release are still being booked behind
 // the reply. Milliseconds on regtest — its poll runs flat out.
-const PAY_AIMS = ['nwc-row', 'init', 'funded', 'ln_inflight', 'replied'] as const
+// 'submitted' and 'finalizing' are read off the submit journal (src/submits.ts).
+const PAY_AIMS = ['nwc-row', 'init', 'submitted', 'finalizing', 'ln_inflight', 'replied'] as const
 const RECEIVE_AIMS = ['funded', 'claimed'] as const
 
 describe.skipIf(!ARKSWAPD_URL)('kill storm: SIGKILL the bridge mid-swap, restart, check the money', () => {
@@ -143,6 +146,19 @@ describe.skipIf(!ARKSWAPD_URL)('kill storm: SIGKILL the bridge mid-swap, restart
           )
           .get(hash) ?? undefined
       )
+    } finally {
+      db.close()
+    }
+  }
+
+  /** Offchain txs the wallet submitted and hasn't seen finished: how far the last one got. */
+  const openSubmit = (): 'submitted' | 'finalizing' | undefined => {
+    const db = new Database(dbPath, { readonly: true })
+    try {
+      const row = db
+        .query<{ f: string | null }, []>(`SELECT final_checkpoints AS f FROM offchain_submits WHERE state = 'open' ORDER BY submitted_at DESC LIMIT 1`)
+        .get()
+      return row ? (row.f === null ? 'submitted' : 'finalizing') : undefined
     } finally {
       db.close()
     }
@@ -216,14 +232,21 @@ describe.skipIf(!ARKSWAPD_URL)('kill storm: SIGKILL the bridge mid-swap, restart
         const done = swap !== undefined && isTerminal(swap.direction, swap.state)
         if (aim === 'nwc-row') {
           if (rowFor(round.hash)) break
+        } else if (aim === 'submitted' || aim === 'finalizing') {
+          // milliseconds wide on regtest, and gone once arkswapd has been told
+          const at = openSubmit()
+          if (at === aim || at === 'finalizing' || done || (swap && order(round.kind, swap.state) >= order(round.kind, 'ln_inflight'))) break
         } else if (aim === 'replied') {
           if (done || (rowFor(round.hash)?.state === 'settled' && swap?.state === 'ln_inflight')) break
         } else {
           if (swap && (swap.state === aim || done)) break
           if (swap && !done && order(round.kind, swap.state) > order(round.kind, aim)) break
         }
-        await Bun.sleep(aim === 'replied' ? 1 : 15)
+        await Bun.sleep(['submitted', 'finalizing', 'replied'].includes(aim) ? 1 : 15)
       }
+      // The row is written before the request leaves: past that, on either side of
+      // the server taking it.
+      if (aim === 'submitted' || aim === 'finalizing') await Bun.sleep(Math.floor(rng() * 60))
     } else {
       const ms = Math.floor(rng() * windowMs)
       round.aim = `${ms} ms`
@@ -234,7 +257,8 @@ describe.skipIf(!ARKSWAPD_URL)('kill storm: SIGKILL the bridge mid-swap, restart
     // The database as the bridge left it — nothing writes to it now.
     const row = rowFor(round.hash)
     const swap = swapFor(round.hash)
-    round.atKill = `${row?.state ?? 'no row'}/${swap?.state ?? 'no swap'}`
+    const submit = openSubmit()
+    round.atKill = `${row?.state ?? 'no row'}/${swap?.state ?? 'no swap'}${submit ? `/${submit}` : ''}`
     round.interrupted = !row || row.state === 'pending' || (swap !== undefined && !isTerminal(swap.direction, swap.state))
     await start()
     if (rng() < 0.4) {
@@ -394,6 +418,9 @@ describe.skipIf(!ARKSWAPD_URL)('kill storm: SIGKILL the bridge mid-swap, restart
 
       const all = rows()
       expect(all.filter((r) => r.state === 'pending')).toEqual([])
+      // One arkd dropped halfway (killed while it was signing) is forgotten only
+      // after recoverSubmits' ten minutes. Nothing waits for it, its coins are free.
+      await waitFor('every submit finished', () => openSubmit() === undefined || undefined, 12 * 60_000)
       // A failed pay must stay unpaid on Lightning: nothing paid after the row gave up.
       for (const r of all.filter((x) => x.type === 'outgoing' && x.state !== 'settled')) {
         expect(invoiceState(r.payment_hash)).not.toBe('SETTLED')

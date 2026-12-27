@@ -158,7 +158,7 @@ async function main(): Promise<void> {
     const split = computeClaimSplit({ funderAddress: funderAddr, claimerAddress: claimerAddr, fundingValue: V, amount: a, dust })
     check(split.opReturns === 1 && split.changeKind === 'regular', `split: 1 OP_RETURN, regular change ${split.changeAmount}`)
     const presig = await presignClaim(shared, split.outputs, unroll, F.identity)
-    const txid = await finishClaim(shared, split.outputs, unroll, presig, C.identity, preimage, ark)
+    const txid = await finishClaim(shared, split.outputs, unroll, presig, C.identity, preimage, { ark, indexer })
     check(!!txid, `lib claim finished (arkTxid ${txid.slice(0, 12)}…)`)
     check(await claimerGotSubdust(indexer, claimerAddr, a), `C received sub-dust a=${a}`)
   }
@@ -174,7 +174,7 @@ async function main(): Promise<void> {
     const split = computeClaimSplit({ funderAddress: funderAddr, claimerAddress: claimerAddr, fundingValue: V, amount: aB, dust })
     check(split.opReturns === 2 && split.changeKind === 'subdust', `split: 2 OP_RETURN, sub-dust change ${split.changeAmount}`)
     const presig = await presignClaim(shared, split.outputs, unroll, F.identity)
-    const txid = await finishClaim(shared, split.outputs, unroll, presig, C.identity, preimage, ark)
+    const txid = await finishClaim(shared, split.outputs, unroll, presig, C.identity, preimage, { ark, indexer })
     check(!!txid, `lib claim (2 OP_RETURN) finished (arkTxid ${txid.slice(0, 12)}…)`)
     check(await claimerGotSubdust(indexer, claimerAddr, aB), `C received sub-dust a=${aB}`)
   }
@@ -187,7 +187,7 @@ async function main(): Promise<void> {
     const shared = await fundShared(F.wallet, indexer, script, serverXOnly, V)
     regtest('mine', '12') // advance MTP (median of 11) past the elapsed T — automine is off here
     try {
-      const txid = await refundSpend(shared, fullToFunder(V), unroll, F.identity, ark)
+      const txid = await refundSpend(shared, fullToFunder(V), unroll, F.identity, { ark, indexer })
       check(!!txid, `refund after elapsed T accepted (arkTxid ${txid.slice(0, 12)}…)`)
     } catch (e) {
       check(false, `refund after elapsed T: ${e instanceof Error ? e.message : e}`)
@@ -199,7 +199,7 @@ async function main(): Promise<void> {
     const shared = await fundShared(F.wallet, indexer, script, serverXOnly, V)
     let rejected = false
     try {
-      await refundSpend(shared, fullToFunder(V), unroll, F.identity, ark)
+      await refundSpend(shared, fullToFunder(V), unroll, F.identity, { ark, indexer })
     } catch {
       rejected = true
     }
@@ -213,7 +213,7 @@ async function main(): Promise<void> {
     const V = 1000
     const shared = await fundShared(F.wallet, indexer, script, serverXOnly, V)
     try {
-      const txid = await cancelSpend(shared, fullToFunder(V), unroll, F.identity, C.identity, ark)
+      const txid = await cancelSpend(shared, fullToFunder(V), unroll, F.identity, C.identity, { ark, indexer })
       check(!!txid, `cancel (F+C+server) accepted (arkTxid ${txid.slice(0, 12)}…)`)
     } catch (e) {
       check(false, `cancel: ${e instanceof Error ? e.message : e}`)

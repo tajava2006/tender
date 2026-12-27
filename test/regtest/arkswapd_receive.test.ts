@@ -115,7 +115,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
       amount,
       dust: Number(info.dust),
     })
-    const claimTxid = await finishClaim(shared, split.outputs, await signer.serverUnroll(), st.presigs, r.user, hex.decode(r.preimage), signer.ark)
+    const claimTxid = await finishClaim(shared, split.outputs, await signer.serverUnroll(), st.presigs, r.user, hex.decode(r.preimage), signer)
     return { claimTxid, shared }
   }
 
@@ -239,7 +239,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
     const d = BigInt(st.exitDelay)
     const ours = new DefaultVtxo.Script({ pubKey: userXOnly, serverPubKey: server, csvTimelock: { type: d >= 512n ? 'seconds' : 'blocks', value: d } }).address(hrpOf(info), server)
     const shared: SharedVtxo = { txid, vout: Number(vout), value: 400, script }
-    await claimAlone(shared, [{ script: ours.pkScript, amount: 400n }], await signer.serverUnroll(), r.user, hex.decode(r.preimage), signer.ark)
+    await claimAlone(shared, [{ script: ours.pkScript, amount: 400n }], await signer.serverUnroll(), r.user, hex.decode(r.preimage), signer)
 
     // No /receive/settle: the scan finds the VHTLC spent and reads the preimage out of the claim (F1).
     await waitFor('arkswapd to settle from the harvested preimage', async () => {
@@ -293,7 +293,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
     const self = await lone.selfScript()
     const away = (await signer.receiveAddress()).pkScript
     const inputs: ArkTxInput[] = [{ txid: coin.txid, vout: coin.vout, value: coin.value, tapLeafScript: self.forfeit(), tapTree: self.encode() }]
-    await fundShared(inputs, [{ script: away, amount: BigInt(coin.value) }], await lone.serverUnroll(), lone.identity, lone.ark)
+    await fundShared(inputs, [{ script: away, amount: BigInt(coin.value) }], await lone.serverUnroll(), lone.identity, lone)
     await waitFor('the float empty', async () => ((await lone.ownVtxos()).length === 0 ? true : undefined))
     peerPays(init.invoice)
     await waitFor('failed', () => (store.get(init.swapId)?.state === 'failed' ? true : undefined))
@@ -346,7 +346,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd receive endpoints on 
       .address(hrpOf(await signer.getInfo()), server)
     const shared: SharedVtxo = { txid, vout: Number(vout), value: 400, script }
     await expect(
-      claimAlone(shared, [{ script: ours.pkScript, amount: 400n }], await signer.serverUnroll(), v.user, hex.decode(v.preimage), signer.ark),
+      claimAlone(shared, [{ script: ours.pkScript, amount: 400n }], await signer.serverUnroll(), v.user, hex.decode(v.preimage), signer),
     ).rejects.toThrow('OP_EQUALVERIFY failed') // the size check: the leaf's only EQUALVERIFY
     expect(await stillUnspent(vhtlc.st.fundingOutpoint)).toBe(true)
 

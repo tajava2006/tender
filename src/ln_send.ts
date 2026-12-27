@@ -1,5 +1,6 @@
 import type { Db } from './db'
 import type { Wallet } from '@arkade-os/sdk'
+import type { SendTerms } from 'arkswap-core'
 import { SqliteAtomicSwapRepository, SwapDirection } from './atomic'
 import { AtomicInsufficientFunds, atomicSend } from './atomic/send'
 import { decodeInvoice } from './lib/bolt11'
@@ -9,6 +10,8 @@ import type { NotifyFn } from './nostr/notifier'
 export interface LightningRails {
   /** arkswapd's API base. */
   arkswapdUrl: string
+  /** arkswapd's send terms, while its push channel is up (atomic/open.ts). */
+  terms?: () => SendTerms | undefined
 }
 
 export interface LnSendDeps {
@@ -32,10 +35,11 @@ export interface LnSendResult {
 }
 
 /**
- * A payment the rail cannot call either way yet: arkswapd had the presigs and
- * never answered, so it may still pay. The caller must leave its ledger row
- * pending — marking it failed would release a reservation for money that may
- * have moved. The atomic reconcile resolves it from the swap row.
+ * A payment the rail cannot call either way yet: arkswapd had the funding and
+ * never answered, so it may still pay, or the funding itself was cut off and may
+ * yet land. The caller must leave its ledger row pending — marking it failed
+ * would release a reservation for money that may have moved. The atomic
+ * reconcile resolves it from the swap row.
  */
 export class LnSendUnresolved extends Error {}
 
@@ -72,6 +76,7 @@ export async function sendLightning(deps: LnSendDeps, invoice: string): Promise<
         arkServerUrl: deps.arkServerUrl,
         db: deps.db,
         arkswapdUrl: deps.lightning.arkswapdUrl,
+        terms: deps.lightning.terms,
         notify: deps.notify,
       },
       invoice,
@@ -80,10 +85,11 @@ export async function sendLightning(deps: LnSendDeps, invoice: string): Promise<
     return { amount: r.amount, preimage: r.preimage, txid: r.txid, swapId: r.swapId }
   } catch (e) {
     if (e instanceof AtomicInsufficientFunds) throw new LnSendRefused(e.message, true)
-    // A throw that leaves the swap ln_inflight means arkswapd had the presigs
-    // and never answered (a 503/502, a dropped connection): it may still pay.
+    // A throw that leaves the swap ln_inflight means arkswapd had what it needs to
+    // pay and never answered (a 503/502, a dropped connection): it may still pay.
+    // One that leaves it at init means the funding couldn't be shown to have failed.
     const row = new SqliteAtomicSwapRepository(deps.db).getByPaymentHash(decoded.paymentHash)
-    if (row?.direction === SwapDirection.Send && row.state === 'ln_inflight') {
+    if (row?.direction === SwapDirection.Send && ['init', 'funded', 'ln_inflight'].includes(row.state)) {
       throw new LnSendUnresolved(`payment outcome unknown (${(e as Error).message}) — resolving in the background`)
     }
     throw e

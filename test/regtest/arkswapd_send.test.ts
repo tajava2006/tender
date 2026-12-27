@@ -11,6 +11,8 @@ import {
   AtomicVtxoScript,
   buildVhtlc,
   computeClaimSplit,
+  decodePsbt,
+  encodePsbt,
   fundShared,
   presignCancel,
   presignClaim,
@@ -145,7 +147,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd send endpoints on reg
         ...(change > 0 ? [{ script: (await funder.receiveAddress()).pkScript, amount: BigInt(change) }] : []),
       ]
       const inputs: ArkTxInput[] = [{ txid: coin.txid, vout: coin.vout, value: coin.value, tapLeafScript: self.forfeit(), tapTree: self.encode() }]
-      const outpoint = await fundShared(inputs, outputs, unroll, funder.identity, funder.ark)
+      const outpoint = await fundShared(inputs, outputs, unroll, funder.identity, funder)
       const shared: SharedVtxo = { txid: outpoint.txid, vout: outpoint.vout, value: V, script: vscript }
       return { init: i, shared, presigs: undefined, unroll, hash: decodedHash, fundBody: { swapId: i.swapId, fundingOutpoint: `${shared.txid}:${shared.vout}` } }
     }
@@ -162,7 +164,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd send endpoints on reg
     const coin = (await funder.ownVtxos()).find((v) => v.value >= minCoin)!
     const self = await funder.selfScript()
     const inputs: ArkTxInput[] = [{ txid: coin.txid, vout: coin.vout, value: coin.value, tapLeafScript: self.forfeit(), tapTree: self.encode() }]
-    const outpoint = await fundShared(inputs, [{ script: script.pkScript, amount: BigInt(coin.value) }], unroll, funder.identity, funder.ark)
+    const outpoint = await fundShared(inputs, [{ script: script.pkScript, amount: BigInt(coin.value) }], unroll, funder.identity, funder)
     const shared: SharedVtxo = { txid: outpoint.txid, vout: outpoint.vout, value: coin.value, script }
     const bd = BigInt(i.boltzScriptDelay)
     const claimerAddress = new DefaultVtxo.Script({
@@ -217,6 +219,26 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd send endpoints on reg
     expect((await post('init', { scriptVersion: 2, invoice: inv.payment_request })).body.error).toBe('undefined parameter: userPubkey')
     expect((await fetch(`${base}/v1/swap/send/status?swapId=nope`)).status).toBe(400)
   }, 60_000)
+
+  test('a presig that is not a signature → refused before a sat is paid', async () => {
+    const inv = peer('addinvoice', '--amt', '21')
+    const p = await prepare(inv.payment_request)
+    const garble = (b64: string) => {
+      const tx = decodePsbt(b64)
+      const sigs = tx.getInput(0).tapScriptSig!
+      tx.updateInput(0, { tapScriptSig: undefined })
+      tx.updateInput(0, { tapScriptSig: sigs.map(([k, sig]) => [k, sig.map((b, i) => (i === 40 ? b ^ 1 : b))]) })
+      return encodePsbt(tx)
+    }
+    for (const presigs of [{ ...p.presigs!, arkTx: garble(p.presigs!.arkTx) }, { ...p.presigs!, checkpoint: garble(p.presigs!.checkpoint) }]) {
+      const fund = await post('fund', { ...p.fundBody, presigs })
+      expect(peer('lookupinvoice', inv.r_hash).state).toBe('OPEN')
+      expect(fund.status).toBe(400)
+      expect(fund.body.error).toContain('does not verify')
+    }
+    // nothing was burned by the attempts: the real presig still pays
+    expect((await post('fund', p.fundBody)).body.status).toBe('claimed')
+  }, 120_000)
 
   test('success: pays, claims a+fee with the preimage; status serves it', async () => {
     const inv = peer('addinvoice', '--amt', '21')

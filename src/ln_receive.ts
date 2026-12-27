@@ -179,6 +179,8 @@ export async function reconcileAtomicReceives(deps: LnReceiveDeps): Promise<stri
         )
         .run(swap.preimage ?? null, now, row.id)
       console.log(`nwc: atomic sub-dust ${row.payment_hash.slice(0, 8)}… settled`)
+    } else if (swap?.state === 'funded' || swap?.state === 'claimed') {
+      // Paid in time; the claim is still being finished, however long that takes.
     } else if (row.expires_at !== null && now > row.expires_at + EXPIRY_GRACE_SECONDS) {
       deps.db.query(`UPDATE transactions SET state = 'expired' WHERE id = ? AND state = 'pending'`).run(row.id)
     }

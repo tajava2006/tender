@@ -175,6 +175,11 @@ export class SqliteAtomicSwapRepository {
     return this.get(swap.id)!
   }
 
+  /** Take back a row no money ever moved for, so its invoice can be swapped afresh. */
+  discard(id: string): void {
+    this.db.query(`DELETE FROM atomic_swaps WHERE id = ? AND state = 'init' AND funding_outpoint IS NULL`).run(id)
+  }
+
   get(id: string): AtomicSwapRow | undefined {
     const r = this.db.query('SELECT * FROM atomic_swaps WHERE id = ?').get(id) as DbRow | null
     return r ? fromDb(r) : undefined

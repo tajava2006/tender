@@ -75,6 +75,12 @@ unroll (`sendFundingMinLifeSecs`), change in the funding tx (0 or ≥ dust) →
 claims with the preimage. LN failure → the cooperative cancel (arkswapd signs
 only once its LND says the payment is dead — never on "no answer").
 
+`fund` leaves beside the funding's finalize, one round trip before the output
+exists: by then arkd has accepted and signed the funding, so its txid is final.
+arkswapd looks for the output for up to 5 s and pays only once arkd lists it,
+that is, once it is finalized. An arkswapd that looks once answers 400, and the
+bridge offers the funding again when its finalize is through.
+
 **Receive.** The bridge makes P and sends H → arkswapd issues a hold invoice
 (final CLTV per R4) → the payer's HTLC is held → arkswapd funds the VHTLC with
 `a` from its float (coins whose batch outlives T by an unroll) → the bridge
@@ -101,10 +107,16 @@ is.
 | refund | F + server, CLTV T | T refund |
 | uexit | F alone, CSV E | unilateral exit |
 
-F = funder (sender), C = claimer (receiver). F funds the shared output alone,
-whole-input (`V′ ≥ a + fee + dust`, smallest coins first) and presigns the claim
-pair (checkpoint + ark tx) splitting it into `{C: a (+fee), F: V′ − …}`. A
-sub-dust piece of the split is an ordinary Ark sub-dust vtxo (OP_RETURN,
+F = funder (sender), C = claimer (receiver). F funds the shared output alone
+(`V′ ≥ a + fee + dust`, or exactly `a + fee`) and presigns the claim
+pair (checkpoint + ark tx) splitting it into `{C: a (+fee), F: V′ − …}`. As
+sender the bridge locks no more than `a + fee + dust`, the rest being change of
+the funding tx itself (`fundingValue`; all of it only when that change would be
+sub-dust), because its presig reaches further than the split — see the end of
+"An offchain spend cut off halfway". arkswapd spends its coins whole. C
+verifies both signatures against its own rebuild of the pair before it commits
+to anything — arkswapd before it pays the invoice, the bridge before P leaves —
+because they are its only way to the money. A sub-dust piece of the split is an ordinary Ark sub-dust vtxo (OP_RETURN,
 recoverable); only the shared output and the refund path must be ≥ dust.
 
 **The claimer has no path of its own on chain.** A funder who unrolls the
@@ -158,7 +170,9 @@ regtest drill (`test/regtest/vhtlc_*.test.ts`).
   P, then taking the VHTLC with the T refund: the user's on-chain claim must
   confirm before T. **T − now ≥ d_c + slow(D + U + K)** at claim time; past
   `receiveClaimDeadline` (= T − that) with the claim not landed, the bridge
-  goes on chain.
+  goes on chain. It decides that from its own row and clock, after one last
+  offchain try of at most a minute: nothing arkswapd or arkd answers (that the
+  swap is settled, that it is refunded, or no answer at all) puts it off.
 - **R2 — the operator funds from a coin about to expire:** the user checks
   **batch expiry − now ≥ slow(D + U + K)** before claiming; arkswapd funds only
   from coins outliving T by that (`receiveFundingMarginSecs`).
@@ -244,10 +258,66 @@ stay above (operator workspace `SETTINGS.md` §1).
 
 | situation | path | time |
 |---|---|---|
-| LN failed, both up | cooperative cancel (`cancel` leaf) | seconds |
+| LN failed, both up | cooperative cancel (`cancel` leaf): arkswapd signs, the bridge submits | seconds |
 | arkswapd gone after T | T refund (`refund` leaf, sender + arkd) | at T |
 | arkd refuses too (S4), or the output was unrolled | the sender's lone leaf after an unroll | d_s + chain |
 | a receive's claim refused (R1) / VHTLC unrolled (R5) | the receiver's preimage leaf after an unroll | d_c + chain, before T |
+
+## An offchain spend cut off halfway
+
+An Ark spend is two requests. At **submit** arkd checks it, signs it, and marks
+the inputs spent; the outputs exist only after **finalize**, which carries the
+owner's checkpoint signatures. Between the two the money is in neither place.
+The spends built here (claim, T refund, cancel, arkswapd's funding of a receive)
+go through `submitAndFinalize` in `src/tx.ts`; what the bridge's wallet sends
+itself (a send's funding, a plain Ark payment) goes through the SDK in its
+two-step mode (`oneShotSubmit: false`). Both keep two rules:
+
+- **The checkpoint is signed last.** The checkpoint's output is the server's
+  alone once its delay passes; the ark tx is what takes the money out before
+  that. So our signature on the one leaves only when the server's signature on
+  the other is in hand and verified on our own copy.
+- **A cut-off spend is finished, not redone.** Submitting an accepted tx again
+  is refused as a duplicate. But the tx is deterministic, so building it again
+  gives the same txid, under which arkd's indexer serves the copies it signed:
+  verify, sign the checkpoint, finalize. Finalizing twice is harmless. A refund
+  or a cancel is recognized the same way: the coin's spender is one of those we
+  could have built. A funding can't be built again, since its coins were picked
+  for it, so the tx itself is written down before it is submitted: by the bridge
+  in its submit journal (`src/submits.ts` there, for everything it submits), by
+  arkswapd on the receive's row.
+
+A send's funding may reach arkd through arkswapd (`/send/open`): the bridge works
+out arkswapd's offer from its published terms, and the request that opens the swap
+carries the funding tx, which saves the round trip of asking first. The rules
+hold unchanged. The checkpoints in it are unsigned, the answer is verified like
+arkd's own, and the signed checkpoints go to arkd directly. arkswapd's word that it
+did not submit is not taken either: the bridge asks arkd before it forgets the tx.
+What an arkswapd can do with a tx it was handed is hold it back and submit it later.
+That locks the coins it spends without giving them to anyone, which an operator can
+do in any case; the bridge still holds everything their exit needs.
+
+The cooperative cancel follows the first rule too. arkswapd decides whether a
+payment "failed", so it never sees the bridge's signatures: it closes the swap
+for good, returns its own two (`signOnly`), and the bridge completes, submits
+and finalizes. Asked again it signs again — whatever outputs the request names,
+only the funder's signature moves the coin. (A wallet from before that sends its
+half, and arkswapd submits.)
+
+arkswapd reads P from a claim that arkd has only accepted, so "settled" there
+does not mean the receiver has its coin. The bridge closes a receive when its
+own claim is finalized.
+
+Not covered:
+
+- The presigned claim of a 4-leaf hands over F's signature on the checkpoint of
+  the whole shared output, not of `a` alone. An operator who submits nothing and
+  puts that output and its checkpoint on chain keeps all of it: at most
+  `a + fee + 2 × dust` of the bridge's, and the unroll costs more.
+- Holding the ark tx is not the same as watching for the day it is needed. If
+  the server puts an ancestor of a coin on chain, the ark tx that follows it has
+  to go out within the checkpoint's delay (a day on mainnet); neither end looks
+  for that yet, except for a swap's own output (below).
 
 ## On-chain enforcement
 

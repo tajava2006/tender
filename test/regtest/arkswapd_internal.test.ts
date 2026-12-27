@@ -158,12 +158,12 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd: one user paying anot
         { script: script.pkScript, amount: BigInt(V) },
         { script: (await payer.receiveAddress()).pkScript, amount: BigInt(coin.value - V) },
       ]
-      const op = await fundShared([inputOf(coin)], outputs, unroll, payer.identity, payer.ark)
+      const op = await fundShared([inputOf(coin)], outputs, unroll, payer.identity, payer)
       shared = { txid: op.txid, vout: op.vout, value: V, script }
     } else {
       const script = new AtomicVtxoScript({ version: 2, funder: await payer.xOnlyPublicKey(), claimer: hex.decode(i.boltzPubkey), server, paymentHash: H, refundLocktime: BigInt(i.refundLocktime), exitDelay: BigInt(i.exitDelay) })
       const coin = (await payer.ownVtxos())[0]!
-      const op = await fundShared([inputOf(coin)], [{ script: script.pkScript, amount: BigInt(coin.value) }], unroll, payer.identity, payer.ark)
+      const op = await fundShared([inputOf(coin)], [{ script: script.pkScript, amount: BigInt(coin.value) }], unroll, payer.identity, payer)
       shared = { txid: op.txid, vout: op.vout, value: coin.value, script }
       const info = await payer.getInfo()
       const bd = BigInt(i.boltzScriptDelay)
@@ -193,13 +193,13 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd: one user paying anot
     if (st.script === 'vhtlc') {
       const script = buildVhtlc({ version: 2, sender: hex.decode(st.boltzPubkey), receiver: userXOnly, server, paymentHash: hex.decode(r.hash), timeouts: { refundLocktime: st.refundLocktime, ...st.vhtlc } })
       const shared: SharedVtxo = { txid, vout: Number(vout), value: vtxos[0]!.value, script }
-      claimTxid = await claimAlone(shared, [{ script: ours.pkScript, amount: BigInt(shared.value) }], unroll, r.user, hex.decode(r.preimage), signer.ark)
+      claimTxid = await claimAlone(shared, [{ script: ours.pkScript, amount: BigInt(shared.value) }], unroll, r.user, hex.decode(r.preimage), signer)
     } else {
       const script = new AtomicVtxoScript({ version: 2, funder: hex.decode(st.boltzPubkey), claimer: userXOnly, server, paymentHash: hex.decode(r.hash), refundLocktime: BigInt(st.refundLocktime), exitDelay: d })
       const shared: SharedVtxo = { txid, vout: Number(vout), value: vtxos[0]!.value, script }
       const funderAddress = new DefaultVtxo.Script({ pubKey: hex.decode(st.boltzPubkey), serverPubKey: server, csvTimelock: { type: 'seconds', value: BigInt(st.boltzScriptDelay) } }).address(hrpOf(info), server)
       const split = computeClaimSplit({ funderAddress, claimerAddress: ours, fundingValue: shared.value, amount, dust: Number(info.dust) })
-      claimTxid = await finishClaim(shared, split.outputs, unroll, st.presigs, r.user, hex.decode(r.preimage), signer.ark)
+      claimTxid = await finishClaim(shared, split.outputs, unroll, st.presigs, r.user, hex.decode(r.preimage), signer)
     }
     expect((await post('receive/settle', { swapId: r.swapId, preimage: r.preimage })).body).toEqual({ settled: true })
     return claimTxid

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import type { Db } from '../../src/db'
 import {
   claimWebLnSend,
+  failArkSend,
   failWebLn,
   formatHistoryCursor,
   listHistoryPage,
@@ -12,6 +13,7 @@ import {
   recordOffboard,
   recordOnboardPending,
   recordPaidRefresh,
+  settleArkSend,
   settleOnboard,
   settleWebLn,
   sweepInterruptedWebSends,
@@ -215,6 +217,49 @@ describe('record helpers', () => {
     expect(allRows().length).toBe(1)
     expect(allRows()[0]!.state).toBe('settled')
     expect(allRows()[0]!.fees_msat).toBe(25_000)
+  })
+
+  test('web_ln left open follows its swap: paid, given back, or neither yet', () => {
+    const swap = (hash: string, state: string, at: number) =>
+      db
+        .query(
+          `INSERT INTO atomic_swaps (id, direction, payment_hash, state, amount, refund_locktime, funding_outpoint, fee, script_version, created_at, updated_at)
+           VALUES (?, 'send', ?, ?, 21, 0, ?, 1, 2, ?, ?)`,
+        )
+        .run(hash, hash, state, `${'ab'.repeat(32)}:0`, at, at)
+    const later = Date.now() + 5_000
+    for (const [hash, state] of [['paid', 'claimed'], ['back', 'cancelled'], ['late', 'refunded'], ['never', 'failed'], ['open', 'ln_inflight']] as const) {
+      claimWebLnSend(db, { paymentHash: hash, amountMsat: 21_000 })
+      swap(hash, state, later)
+    }
+    // an invoice tried again: the swap is the earlier attempt's, over before this row was
+    claimWebLnSend(db, { paymentHash: 'again', amountMsat: 21_000 })
+    swap('again', 'failed', Date.now() - 60_000)
+
+    syncHistoryFromSources(db)
+    const byRef = new Map(allRows().map((r) => [r.ref, r]))
+    expect(byRef.get('paid')).toMatchObject({ state: 'settled', fees_msat: 1_000, txid: 'ab'.repeat(32), error: null })
+    for (const ref of ['back', 'late', 'never']) {
+      expect(byRef.get(ref)).toMatchObject({ state: 'failed', txid: null })
+      expect(byRef.get(ref)!.error).toContain('nothing was spent')
+    }
+    expect(byRef.get('open')!.state).toBe('pending')
+    expect(byRef.get('again')!.state).toBe('pending')
+
+    // At boot the ones with a swap are left to it; the sweep closes only what never got that far.
+    claimWebLnSend(db, { paymentHash: 'no-swap', amountMsat: 1_000 })
+    expect(sweepInterruptedWebSends(db)).toBe(1)
+    expect(allRows().find((r) => r.ref === 'open')!.state).toBe('pending')
+  })
+
+  test('an ark send with no answer is pending until its txid resolves, once', () => {
+    recordArkSend(db, { amountSats: 10, destination: 'ark1...', txid: 'tx1', pending: true })
+    recordArkSend(db, { amountSats: 10, destination: 'ark1...', txid: 'tx2', pending: true })
+    expect(allRows().map((r) => [r.state, r.settled_at])).toEqual([['pending', null], ['pending', null]])
+    settleArkSend(db, 'tx1')
+    failArkSend(db, 'tx2', 'never arrived')
+    failArkSend(db, 'tx1', 'too late')
+    expect(allRows().map((r) => [r.state, r.error])).toEqual([['settled', null], ['failed', 'never arrived']])
   })
 
   test('sweepInterruptedWebSends closes only pending web_ln rows', () => {

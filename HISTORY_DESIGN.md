@@ -29,16 +29,21 @@ remnant of a removed RPC. So the bridge keeps its own ledger.
   zero gain.
 - **Self-owned kinds are written by their flow.** `web_ln` (pending → settle/
   fail around `sendLightning`; a bolt11 retry upserts the same row back to
-  pending), `ark_send` (final-state only — the call is synchronous),
+  pending), `ark_send` (its final state, the call being synchronous — or pending,
+  below),
   `noffer` (inserted settled by the CLINK ack funnel, *before* the receipt
   publish; the funnel retries until the publish succeeds and the
   `(kind, ref)` UNIQUE absorbs the reruns), `onboard` (the watcher below).
   Web CLINK sends resolve to a bolt11 before /send/confirm, so they land as
   `web_ln` — expected, not a gap.
-- **Interrupted web LN sends are terminalized at boot**
-  (`sweepInterruptedWebSends`): they have no reconciler of their own and the
-  money outcome lives on /swaps (SwapManager resume / atomic resume). The row
-  says so instead of pretending to know.
+- **A web LN send whose await never settled it follows its swap.** One that came
+  back unresolved, or was cut by a restart, stays pending until its
+  `atomic_swaps` row ends; `syncHistoryFromSources()` then copies the outcome.
+  Only one that never got as far as a swap is closed at boot
+  (`sweepInterruptedWebSends`): nothing was funded.
+- **An Ark send the server may have taken** (`SubmitUnresolved`) is written
+  pending under its txid, and the submit recovery settles or fails it
+  (`src/submits.ts`).
 - **Keyset pagination, strictly "Older »".** Cursor = `(created_at, id)`,
   `ORDER BY created_at DESC, id DESC`; the id tiebreak keeps same-second rows
   stable across pages and inserts can't shift older pages (no OFFSET). A

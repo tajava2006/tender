@@ -129,6 +129,7 @@ describe('SwapStore', () => {
       vhtlc: { claimDelaySecs: 86_016, refundDelaySecs: 389_120, refundNoReceiverDelaySecs: 389_120 },
       onchain: { stage: 'done' },
       internalSend: null,
+      fundingTx: null,
       // made before script versions: rebuilt as version 1
       scriptVersion: 1,
       createdAt: 10,
@@ -139,6 +140,18 @@ describe('SwapStore', () => {
     expect(() => store.create({ ...send(1), id: 'other' })).toThrow(DuplicatePaymentHash)
     expect(store.list('receive', ['invoice_issued']).map((s) => s.id)).toEqual(['r2', 'r1'])
     store.close()
+  })
+
+  test('a receive keeps the funding it last submitted, across a restart', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'arkswapd-store-')), 'swaps.sqlite')
+    const store = SwapStore.open(path)
+    store.create(receive(1))
+    expect(store.get('r1')!.fundingTx).toBeNull()
+    store.setFundingTx('r1', { arkTx: 'a', checkpoints: ['b', 'c'] })
+    store.close()
+    const again = SwapStore.open(path)
+    expect(again.get('r1')).toMatchObject({ state: 'invoice_issued', fundingTx: { arkTx: 'a', checkpoints: ['b', 'c'] } })
+    again.close()
   })
 
   test('transition is a compare-and-set that carries its fields atomically', () => {

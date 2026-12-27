@@ -190,10 +190,10 @@ describe('atomicSend: what runs behind the answer', () => {
     expect(res.amount).toBe(A + FEE)
     expect(r.seen.fund).toBe(true)
     expect(r.seen.fundBeforeChain).toBe(true)
-    expect(r.seen.chainAsked).toBe(true)
     // Nothing booked yet, and the reconciler is kept off the row.
     expect(repo.get('tail')).toMatchObject({ state: 'ln_inflight', preimage: r.preimage })
     expect(inflightSends.has('tail')).toBe(true)
+    await until('the vault chain read', () => r.seen.chainAsked)
     expect(r.seen.confirmAsked).toBe(false) // the F4 check waits for the capture
 
     r.chain.open()

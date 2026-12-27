@@ -712,8 +712,9 @@ settled rows say moved, fees included. A seed replays a run.
 - Kills at a random time first: swaps finish in about a second, so in the
   first 8-round run most kills hit finished swaps, and no pay was ever
   interrupted. Half the rounds now poll the bridge's own database and kill
-  the moment a chosen state is written (a pay's NWC row, `init`, `funded`,
-  `ln_inflight`; a receive's `funded`, `claimed`). The drill reports how
+  the moment a chosen state is written (a pay's NWC row, `init`, its funding
+  `submitted` or `finalizing` in the submit journal, `ln_inflight`; a
+  receive's `funded`, `claimed`). The drill reports how
   many rounds it caught mid-swap and fails if none.
 - A send killed at `init` (row written, funding not yet submitted) is
   resolved by the reconciler only after `UNFUNDED_GRACE_MS` (10 min) — the
@@ -780,7 +781,8 @@ core change.
   `HostLog`).
 - Development: a debug build reads `files/config.json` if one was put
   there (`adb shell run-as com.hoppe.tender sh -c 'cat > files/config.json'`),
-  the counterpart of the desktop's `data/config.json`. Its WebViews are
+  the counterpart of the desktop's `data/config.json`. Write `127.0.0.1` in
+  it, not `localhost`: cleartext is allowed to that name alone. Its WebViews are
   open to Chrome DevTools (`adb forward … localabstract:webview_devtools_remote_<pid>`).
   A release build has neither. The log is `files/tender.log`, rotated at
   4 MB.

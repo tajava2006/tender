@@ -127,7 +127,7 @@ describe.skipIf(!ARKD || !REGTEST_DIR)('poisoned refund txid on regtest', () => 
       let poisoned = false
       for (let i = 0; i < 3 && !poisoned; i++) {
         try {
-          await refundSpend(shared, cleanOutputs, unroll, identity, ark)
+          await refundSpend(shared, cleanOutputs, unroll, identity, { ark, indexer })
           break
         } catch (e) {
           if (/FORFEIT_CLOSURE_LOCKED/.test(e instanceof Error ? e.message : String(e))) poisoned = true

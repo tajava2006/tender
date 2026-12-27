@@ -173,28 +173,40 @@ export function failWebLn(db: Db, paymentHash: string, error: string): void {
   ).run(error, nowSec(), paymentHash)
 }
 
-/** Web /send Ark rail — synchronous, so recorded only in its final state. */
+/**
+ * Web /send Ark rail — synchronous, so recorded in its final state; `pending`
+ * when the server may have taken it but the answer was lost, which the submit
+ * recovery resolves by txid (src/submits.ts).
+ */
 export function recordArkSend(
   db: Db,
   args: { amountSats: number; destination: string } & (
-    | { txid: string }
+    | { txid: string; pending?: boolean }
     | { error: string }
   ),
 ): void {
   const ok = 'txid' in args
+  const pending = ok && args.pending === true
   insert(db, {
     kind: 'ark_send',
     direction: 'out',
-    state: ok ? 'settled' : 'failed',
+    state: pending ? 'pending' : ok ? 'settled' : 'failed',
     amountMsat: args.amountSats * 1000,
     feesMsat: ok ? 0 : null,
     description: args.destination,
     ref: ok ? args.txid : null,
     txid: ok ? args.txid : null,
     error: ok ? null : args.error,
-    settledAt: nowSec(),
+    settledAt: pending ? null : nowSec(),
   })
 }
+
+const resolveArkSend = (db: Db, txid: string, state: 'settled' | 'failed', error: string | null): void =>
+  void db
+    .query(`UPDATE history SET state = ?, error = ?, settled_at = ? WHERE kind = 'ark_send' AND ref = ? AND state = 'pending'`)
+    .run(state, error, nowSec(), txid)
+export const settleArkSend = (db: Db, txid: string): void => resolveArkSend(db, txid, 'settled', null)
+export const failArkSend = (db: Db, txid: string, error: string): void => resolveArkSend(db, txid, 'failed', error)
 
 /** Web /send onchain rail, right after the `offboards` INSERT. */
 export function recordOffboard(
@@ -282,6 +294,20 @@ export function syncHistoryFromSources(db: Db): void {
      WHERE history.kind = 'offboard' AND history.ref = CAST(o.id AS TEXT)
        AND (history.state <> o.state OR COALESCE(history.txid, '') <> COALESCE(o.ark_txid, ''))`,
   ).run()
+  // A web Lightning send settles its own row when its await returns; one that
+  // came back "unresolved", or never came back (restart), is read off its swap.
+  db.query(
+    `UPDATE history SET
+       state = CASE s.state WHEN 'claimed' THEN 'settled' ELSE 'failed' END,
+       fees_msat = CASE s.state WHEN 'claimed' THEN COALESCE(s.fee, 0) * 1000 END,
+       txid = CASE s.state WHEN 'claimed' THEN substr(s.funding_outpoint, 1, 64) END,
+       error = CASE s.state WHEN 'claimed' THEN NULL ELSE 'the payment did not go through — nothing was spent' END,
+       settled_at = s.updated_at / 1000
+     FROM atomic_swaps s
+     WHERE history.kind = 'web_ln' AND history.state = 'pending' AND history.ref = s.payment_hash
+       AND s.direction = 'send' AND s.state IN ('claimed', 'refunded', 'cancelled', 'failed')
+       AND s.updated_at / 1000 > history.created_at`,
+  ).run()
   // a refresh that failed cost nothing
   db.query(
     `UPDATE history SET
@@ -297,16 +323,16 @@ export function syncHistoryFromSources(db: Db): void {
 }
 
 /**
- * Boot pass: a web LN send interrupted by a restart has no reconciler of its
- * own (the swap itself resumes via the SwapManager / atomic resume — money
- * safety lives there), so its pending history row would strand forever.
- * Terminalize it with a pointer at /swaps, where the real outcome shows up.
+ * Boot pass: a web LN send interrupted before its swap existed. Nothing was
+ * funded and nothing will ever resolve the row, so it is closed here; one with a
+ * swap row follows that (syncHistoryFromSources).
  */
 export function sweepInterruptedWebSends(db: Db): number {
   return db
     .query(
-      `UPDATE history SET state = 'failed', error = 'interrupted by restart — see /swaps for the outcome', settled_at = ?
-       WHERE kind = 'web_ln' AND state = 'pending'`,
+      `UPDATE history SET state = 'failed', error = 'interrupted by a restart before anything was paid', settled_at = ?
+       WHERE kind = 'web_ln' AND state = 'pending'
+         AND NOT EXISTS (SELECT 1 FROM atomic_swaps s WHERE s.payment_hash = history.ref AND s.direction = 'send')`,
     )
     .run(nowSec()).changes
 }

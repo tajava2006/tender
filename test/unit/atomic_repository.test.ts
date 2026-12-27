@@ -127,3 +127,21 @@ describe('script-rebuild params + dashboard listing (#13)', () => {
     expect(repo.list(2).length).toBe(2)
   })
 })
+
+describe('discard', () => {
+  test('takes back an unfunded init, and its invoice can be swapped again; anything further stays', () => {
+    const hash = 'e1'.repeat(32)
+    repo.create(newSend('gone', hash))
+    repo.discard('gone')
+    expect(repo.get('gone')).toBeUndefined()
+
+    repo.create(newSend('located', hash))
+    repo.setFundingOutpoint('located', 'aa:0')
+    repo.create(newSend('funded', 'e2'.repeat(32)))
+    repo.transition('funded', 'funded')
+    for (const id of ['located', 'funded']) {
+      repo.discard(id)
+      expect(repo.get(id)).toBeDefined()
+    }
+  })
+})

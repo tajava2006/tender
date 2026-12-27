@@ -96,7 +96,7 @@ export function storedTxVsize(db: Db, txid: string, type: ChainTxType): number |
   }
 }
 
-function cpfpChildVb(): number {
+export function cpfpChildVb(): number {
   return Number(
     TxWeightEstimator.create()
       .addKeySpendInput(true)

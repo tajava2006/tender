@@ -129,7 +129,7 @@ describe.skipIf(!ARKD_URL || !CERT || !MACAROON)('arkswapd scanner on regtest', 
       amount: 21,
       dust: Number(info.dust),
     })
-    await finishClaim(shared, split.outputs, await signer.serverUnroll(), JSON.parse(swap.presigs!), r.user, hex.decode(r.preimage), signer.ark)
+    await finishClaim(shared, split.outputs, await signer.serverUnroll(), JSON.parse(swap.presigs!), r.user, hex.decode(r.preimage), signer)
 
     expect(await scannerWith(receive).pass()).toBe(true)
     expect(store.get(r.swapId)).toMatchObject({ state: 'settled', preimage: r.preimage })

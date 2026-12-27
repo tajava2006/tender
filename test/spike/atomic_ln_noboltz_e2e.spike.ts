@@ -171,7 +171,7 @@ async function main() {
     const split = computeClaimSplit({ funderAddress: S.ark, claimerAddress: U.ark, fundingValue: V, amount: a, dust })
     const presig = await presignClaim(shared, split.outputs, unroll, S.identity)
     check(payStatus('lnd-peer', enc(H)) === 'IN_FLIGHT', 'payer still IN_FLIGHT before the user reveals P')
-    const claimTxid = await finishClaim(shared, split.outputs, unroll, presig, U.identity, P, ark)
+    const claimTxid = await finishClaim(shared, split.outputs, unroll, presig, U.identity, P, { ark, indexer })
     check(!!claimTxid, `user claimed via the presigned leaf (arkTxid ${claimTxid.slice(0, 12)}…)`)
     check(await waitUntil(() => holds(indexer, U.ark, a, true), 'user sub-dust'), `user holds the sub-dust a=${a}`)
     const harvested = await harvestPreimage(indexer, shared, H)
@@ -196,7 +196,7 @@ async function main() {
     const pay = lncli('lnd', 'payinvoice', '--force', '--json', inv.payment_request)
     check(pay.status === 'SUCCEEDED', `server paid the payee's ${a}-sat invoice over LN`)
     const P = hex.decode(pay.payment_preimage)
-    const claimTxid = await finishClaim(shared, split.outputs, unroll, presig, S.identity, P, ark)
+    const claimTxid = await finishClaim(shared, split.outputs, unroll, presig, S.identity, P, { ark, indexer })
     check(!!claimTxid, `server claimed a+fee with the learned P (arkTxid ${claimTxid.slice(0, 12)}…)`)
     check(lncli('lnd-peer', 'lookupinvoice', inv.r_hash).state === 'SETTLED', 'payee invoice SETTLED')
     check(await waitUntil(() => holds(indexer, S.ark, a + fee, true), 'server a+fee'), `server holds a+fee=${a + fee}`)
@@ -220,7 +220,7 @@ async function main() {
       failed = true
     }
     check(failed, 'server payment FAILED terminally (no preimage learned)')
-    const txid = await finishCancel(shared, all(U.ark, V), unroll, cancelPresig, S.identity, ark)
+    const txid = await finishCancel(shared, all(U.ark, V), unroll, cancelPresig, S.identity, { ark, indexer })
     check(!!txid, `cancel leaf (F+C+server, no timelock) completed (arkTxid ${txid.slice(0, 12)}…)`)
     check(await waitUntil(() => holds(indexer, U.ark, V, false), 'user refund'), `user recovered the full ${V} immediately`)
   }
@@ -240,7 +240,7 @@ async function main() {
     // the user disappears: no claim. Wait out T on the chain's clock (MTP).
     await sleep(25_000)
     mine(12)
-    const txid = await refundSpend(shared, all(S.ark, V), unroll, S.identity, ark)
+    const txid = await refundSpend(shared, all(S.ark, V), unroll, S.identity, { ark, indexer })
     check(!!txid, `server refunded its funding via the CLTV leaf (arkTxid ${txid.slice(0, 12)}…)`)
     lncli('lnd', 'cancelinvoice', enc(H))
     check(await waitUntil(() => payStatus('lnd-peer', enc(H)) === 'FAILED', 'payer failed'), "payer's HTLC released (payment FAILED, payer keeps funds)")

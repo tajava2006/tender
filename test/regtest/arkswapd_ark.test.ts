@@ -96,7 +96,7 @@ describe.skipIf(!ARKD_URL)('arkswapd ArkSigner on regtest', () => {
       tapTree: self.encode(),
     }))
     const unroll = await signer.serverUnroll()
-    const outpoint = await fundShared(inputs, [{ script: script.pkScript, amount: BigInt(small) }], unroll, signer.identity, signer.ark)
+    const outpoint = await fundShared(inputs, [{ script: script.pkScript, amount: BigInt(small) }], unroll, signer.identity, signer)
 
     const sharedPk = hex.encode(script.pkScript)
     const onShared = await waitFor('the shared vtxo', async () => {
@@ -107,7 +107,7 @@ describe.skipIf(!ARKD_URL)('arkswapd ArkSigner on regtest', () => {
     expect((await signer.ownVtxos()).map((v) => v.value)).toEqual([large])
 
     const shared: SharedVtxo = { txid: outpoint.txid, vout: outpoint.vout, value: small, script }
-    const cancelTxid = await cancelSpend(shared, [{ script: self.pkScript, amount: BigInt(small) }], unroll, signer.identity, user, signer.ark)
+    const cancelTxid = await cancelSpend(shared, [{ script: self.pkScript, amount: BigInt(small) }], unroll, signer.identity, user, signer)
     const back = await waitFor('the cancelled value back on our script', async () => {
       const v = await signer.ownVtxos()
       return v.find((x) => x.txid === cancelTxid)
