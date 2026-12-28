@@ -407,6 +407,13 @@ export class LndClient {
         timeout_seconds: opts.timeoutSecs ?? PAY_TIMEOUT_SECS,
         max_parts: opts.maxParts ?? PAY_MAX_PARTS,
         time_pref: opts.timePref ?? TIME_PREF,
+        // An invoice this LND issued for something other than arkswapd (a
+        // Lightning address on the same node) goes out and back through a peer
+        // that forwards over the channel it came in on — CLN does, LND by
+        // default doesn't. Without this LND refuses the call, which reads as
+        // "outcome unknown"; with it, no way back is an ordinary FAILED. Our
+        // own receives never get here: InternalLightning settles them.
+        allow_self_payment: true,
       })
       let settled = false
       const finish = (fn: () => void) => {
