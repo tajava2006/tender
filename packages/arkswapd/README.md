@@ -145,10 +145,17 @@ Two additions over the fork:
 
 ## One user paying another (`lnd/internal.ts`)
 
-Users of one arkswapd pay each other's invoices without Lightning — LND won't
-pay itself, and a receive's 607-block final CLTV wouldn't fit under a send's
-cap anyway. `InternalLightning` wraps LND for the send and receive services and
-the on-chain executor; for any other invoice it passes straight through.
+Users of one arkswapd pay each other's invoices without Lightning — a receive's
+607-block final CLTV doesn't fit under a send's cap. `InternalLightning` wraps
+LND for the send and receive services and the on-chain executor; for any other
+invoice it passes straight through.
+
+That includes an invoice the same LND issued for something else (a Lightning
+address on the node): LND pays it out and back through a peer
+(`allow_self_payment`). It needs a peer that forwards over the channel the HTLC
+came in on — CLN does, LND only with `allow-circular-route` — or two channels
+that make a loop, with the amount available on both sides; otherwise the send
+fails and is refunded.
 
 - `/send/init` on an own receive's invoice (same BOLT11, either case) sizes T
   past that receive's preimage horizon (`receivePreimageHorizon` + payMargin,

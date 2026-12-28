@@ -213,8 +213,9 @@ takes the shallowest coins first. Raising N widens every window instead.
 ### One user paying another
 
 When a send pays one of arkswapd's own receives (same BOLT11), Lightning can't
-carry it: LND refuses a payment to itself, and the receive's hold-invoice final
-CLTV (R4, 607 blocks) is longer than any HTLC a send may lock (S2, 539 at 90 h).
+carry it: it would have to go out and back through a peer, and the receive's
+hold-invoice final CLTV (R4, 607 blocks) is longer than any HTLC a send may lock
+(S2, 539 at 90 h).
 arkswapd settles it on the two swaps instead, the way CLN settles a payment to
 itself (`packages/arkswapd/lnd/internal.ts`):
 

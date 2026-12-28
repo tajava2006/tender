@@ -19,6 +19,7 @@ import { LndClient, LndError, type InvoiceSnapshot } from '../../packages/arkswa
 const CERT = process.env.ARKSWAPD_LND_CERT
 const MACAROON = process.env.ARKSWAPD_LND_MACAROON
 const SOCKET = process.env.ARKSWAPD_LND_SOCKET ?? '127.0.0.1:10009'
+const LND = process.env.ARKSWAPD_LND_CONTAINER ?? 'lnd'
 const PEER = process.env.ARKSWAPD_LND_PEER_CONTAINER ?? 'lnd-peer'
 const PEER_CERT = process.env.ARKSWAPD_LND_PEER_CERT
 
@@ -176,6 +177,16 @@ describe.skipIf(!CERT || !MACAROON)('arkswapd LndClient on regtest', () => {
     const res = await lnd.sendPayment(inv.payment_request, { cltvLimit: 500, feeLimitSat: 121 })
     expect(res.status).toBe('FAILED')
     expect(res.status === 'FAILED' && res.failureReason).toMatch(/^FAILURE_REASON_(NO_ROUTE|INSUFFICIENT_BALANCE)$/)
+    expect(await lnPaymentIsDead(lnd, inv.r_hash)).toEqual({ dead: true, reason: 'payment terminally failed' })
+  }, 60_000)
+
+  test('an invoice of our own LND is tried, not refused: no way back is FAILED and the gate allows', async () => {
+    // The peer here is an LND, which won't forward back over the channel an HTLC
+    // came in on. Through a CLN peer the same call succeeds.
+    const inv = JSON.parse(execFileSync('docker', ['exec', LND, 'lncli', '--network=regtest', 'addinvoice', '--amt', '21'], { encoding: 'utf8' }))
+    expect((await lnd.decodeInvoice(inv.payment_request)).destination).toBe((await lnd.getInfo()).pubkey)
+    const res = await lnd.sendPayment(inv.payment_request, { cltvLimit: 500, feeLimitSat: 121 })
+    expect(res).toEqual({ status: 'FAILED', failureReason: 'FAILURE_REASON_NO_ROUTE' })
     expect(await lnPaymentIsDead(lnd, inv.r_hash)).toEqual({ dead: true, reason: 'payment terminally failed' })
   }, 60_000)
 
