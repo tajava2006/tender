@@ -11,7 +11,8 @@ import { danglingEntries } from './chain_order'
 //
 // Storage contract:
 //   - exit_proof_txs rows are immutable and shared (txid PK dedupes DAG
-//     branches across vtxos). storeVtxoWithProofs keeps the first copy.
+//     branches across vtxos). storeVtxoWithProofs keeps the first copy. Only
+//     vsize comes later, once (estimate.ts): it follows from the PSBT.
 //   - exit_vtxos rows are replaceable snapshots; a row may reference proofs
 //     that haven't been fetched yet, so exit-readiness is always recomputed
 //     against exit_proof_txs (missingProofTxids / isVtxoExitReady) rather

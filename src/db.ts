@@ -548,6 +548,14 @@ const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_offchain_submits_state ON offchain_submits(state);
     `,
   },
+  {
+    version: 12,
+    description: "a proof tx's size, measured once (src/exit/estimate.ts)",
+    // NULL = not measured yet, every row before this. Choosing the coins of a
+    // payment prices the whole ancestry of each candidate, and decoding all of
+    // those PSBTs again every time took a phone seconds.
+    sql: `ALTER TABLE exit_proof_txs ADD COLUMN vsize INTEGER;`,
+  },
 ]
 
 /**

@@ -101,11 +101,12 @@ Modules under `src/exit/`:
 
 Two tables:
 
-- `exit_proof_txs(txid PK, type, psbt_base64, first_seen_at)` — the pre-signed
+- `exit_proof_txs(txid PK, type, psbt_base64, first_seen_at, vsize)` — the pre-signed
   PSBTs, one row per txid. VTXO histories form a DAG, so a txid PK **dedupes
   branches shared across VTXOs and within one VTXO's own history** for free
   (mainnet: 119 chain refs → 107 unique txs on one VTXO). Rows are immutable — a
-  pre-signed PSBT for a txid never legitimately changes.
+  pre-signed PSBT for a txid never legitimately changes. `vsize` is the one
+  late column: the finalized size, measured once behind a sync pass (§ Estimator).
 - `exit_vtxos((txid,vout) PK, value_sat, script, tap_tree, status, expires_at,
   chain_json, synced_at)` — the per-VTXO snapshot the Wallet-less sweep needs
   (value + tap_tree) plus the ordered chain verbatim as the indexer returned it
@@ -351,7 +352,9 @@ overhead so a sub-dust VTXO that could never clear a solo sweep rides along.
 
 **Estimator** (`estimate.ts`) prices the path offline: stored PSBTs are
 finalized in memory with the exact session rules (TREE `tapKeySig` /
-`finalize()`) so per-tx vsizes are measurements, not guesses, plus one CPFP
+`finalize()`) so per-tx vsizes are measurements, not guesses — each taken once
+and kept on its row, because choosing the coins of a payment prices every
+candidate's whole ancestry — plus one CPFP
 child per package and the CSV-path sweep sized from the actual leaf. It emits
 packages / total vB / sats at the given rate / % of value / an `uneconomical`
 verdict / `proofComplete`, feeding both the per-row cost column and the stepper.

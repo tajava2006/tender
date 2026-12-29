@@ -12,7 +12,8 @@ import { danglingEntries } from './chain_order'
 
 // Exit cost, computed offline from the vault (docs/archive/EXIT_PLAN.md #11): the stored
 // PSBTs are finalized in memory with the exact rules Unroll.Session applies,
-// so per-tx vsizes are measurements, not guesses — the #13 stepper shows the
+// so per-tx vsizes are measurements, not guesses (each taken once and kept on
+// the proof's row, proofVsizes below) — the #13 stepper shows the
 // same numbers per step and they sum to this estimate. The verdict feeds §1's
 // mandate: the user must see "exiting this one loses money" before the
 // button, whether it's a 660-sat vtxo or a 53-hop chain at a high fee rate
@@ -81,16 +82,55 @@ export function finalizeProofTx(type: ChainTxType, psbtB64: string): Transaction
   return tx
 }
 
-function finalizedVsize(type: ChainTxType, psbtB64: string): number {
-  return finalizeProofTx(type, psbtB64).vsize
+/** Measures one stored proof tx and keeps the answer. Throws on a PSBT it can't read. */
+function measureProof(db: Db, txid: string, type: ChainTxType): number | undefined {
+  const psbt = getProofPsbts(db, [txid]).get(txid)
+  if (!psbt) return undefined
+  const vsize = finalizeProofTx(type, psbt).vsize
+  db.query(`UPDATE exit_proof_txs SET vsize = ? WHERE txid = ?`).run(vsize, txid)
+  return vsize
+}
+
+/**
+ * Finalized vsizes of stored proof txs, by txid; one that isn't stored is absent.
+ *
+ * Kept per tx, not per vtxo: coins share nearly all of their ancestry, so a new
+ * one brings only its last few txs to measure. measureProofs has normally done
+ * that before anybody asks; what it hasn't reached yet is measured here.
+ */
+function proofVsizes(db: Db, txs: Iterable<{ txid: string; type: ChainTxType }>): Map<string, number> {
+  const out = new Map<string, number>()
+  const q = db.query<{ vsize: number | null }, [string]>(`SELECT vsize FROM exit_proof_txs WHERE txid = ?`)
+  for (const { txid, type } of txs) {
+    const row = q.get(txid)
+    const vsize = row ? (row.vsize ?? measureProof(db, txid, type)) : undefined
+    if (vsize !== undefined) out.set(txid, vsize)
+  }
+  return out
+}
+
+/**
+ * Measure the proofs that came in since the last time, so that no payment has to.
+ * Decoding one takes a phone several milliseconds and there is one thread, so it
+ * is given back after each: a payment that arrives meanwhile goes first.
+ */
+export async function measureProofs(db: Db, stopped: () => boolean): Promise<void> {
+  const rows = db.query<{ txid: string; type: ChainTxType }, []>(`SELECT txid, type FROM exit_proof_txs WHERE vsize IS NULL`).all()
+  for (const { txid, type } of rows) {
+    await new Promise((r) => setTimeout(r, 0))
+    if (stopped()) return
+    try {
+      measureProof(db, txid, type)
+    } catch {
+      // unreadable: whoever needs the number finds out and says so
+    }
+  }
 }
 
 /** finalized vsize of one stored proof tx; null when it's missing or undecodable */
 export function storedTxVsize(db: Db, txid: string, type: ChainTxType): number | null {
-  const psbt = getProofPsbts(db, [txid]).get(txid)
-  if (!psbt) return null
   try {
-    return finalizedVsize(type, psbt)
+    return proofVsizes(db, [{ txid, type }]).get(txid) ?? null
   } catch {
     return null
   }
@@ -140,18 +180,18 @@ export function estimateExit(
   // once, so counting a diamond's shared ancestor twice inflates both the vB
   // and the package count. Diamonds are exactly what multi-input spends create.
   const wanted = [...new Set(proofTxidsOf(vtxo.chain))]
-  const psbts = getProofPsbts(db, wanted)
   const typeOf = new Map(vtxo.chain.map((c: ChainTx) => [c.txid, c.type]))
+  const vsizes = proofVsizes(db, wanted.map((id) => ({ txid: id, type: typeOf.get(id)! })))
 
   const txs: ExitTxEstimate[] = []
   let proofComplete = true
   for (const id of wanted) {
-    const psbt = psbts.get(id)
-    if (!psbt) {
+    const vsize = vsizes.get(id)
+    if (vsize === undefined) {
       proofComplete = false
       continue
     }
-    txs.push({ txid: id, type: typeOf.get(id)!, vsize: finalizedVsize(typeOf.get(id)!, psbt) })
+    txs.push({ txid: id, type: typeOf.get(id)!, vsize })
   }
 
   const rate = Math.max(1, Math.ceil(feeRateSatVb))
