@@ -1,5 +1,6 @@
 import type { Db } from '../db'
 import type { ExtendedVirtualCoin } from '@arkade-os/sdk'
+import { measureProofs } from './estimate'
 import { syncProofs, type ProofSyncIndexer, type ProofSyncResult } from './proof_sync'
 import { listExitOps } from './ops'
 import { listMaturedBetrayals, vaultStats, type VaultStats } from './vault'
@@ -110,6 +111,7 @@ export function startProofSync(deps: {
   let claim: ProofSyncSnapshot['claim'] = null
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let measured: Promise<void> = Promise.resolve()
 
   const snapshot = (): ProofSyncSnapshot => ({
     // Same grace the betrayal DM waits out: a fresh flag renders as the muted
@@ -258,6 +260,10 @@ export function startProofSync(deps: {
       running = false
       if (!stopped) checkMaturedBetrayals()
       notify()
+      // Behind the pass, not in it: nothing waits for the sizes but the next payment.
+      measured = measured
+        .then(() => (stopped ? undefined : measureProofs(deps.db, () => stopped)))
+        .catch((err: unknown) => log(`exit-sync: measuring proofs failed: ${err instanceof Error ? err.message : String(err)}`))
       if (pendingReason !== null && !stopped) {
         const next = pendingReason
         pendingReason = null

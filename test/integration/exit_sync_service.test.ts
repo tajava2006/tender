@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { base64, hex } from '@scure/base'
 import { ChainTxType, Transaction, type ChainTx, type ExtendedVirtualCoin } from '@arkade-os/sdk'
 import { openTempDb, type TempDb } from '../helpers/db'
+import { makeSignedExitFixture } from '../helpers/exit'
 import { createOrRestartExitOp } from '../../src/exit/ops'
 import { getVaultVtxo, isVtxoExitReady } from '../../src/exit/vault'
 import type { ProofSyncIndexer } from '../../src/exit/proof_sync'
@@ -69,6 +70,30 @@ describe('proof sync service (scheduler)', () => {
       },
     }
   }
+
+  test('a mirrored proof gets measured after the pass, without anyone asking for its size', async () => {
+    const f = await makeSignedExitFixture(5)
+    const size = () => temp.db.query<{ vsize: number | null }, [string]>('SELECT vsize FROM exit_proof_txs WHERE txid = ?').get(f.txid)?.vsize
+    svc = startProofSync({
+      db: temp.db,
+      indexer: {
+        getVtxos: async () => ({ vtxos: [] }),
+        getVtxoChain: async () => ({ chain: f.chain }),
+        getVirtualTxs: async () => ({ txs: [f.psbtB64] }),
+      },
+      listVtxos: async () => [{ ...vtxo, txid: f.txid, value: f.vtxo.valueSat, script: f.vtxo.script, tapTree: hex.decode(f.vtxo.tapTree) } as ExtendedVirtualCoin],
+      xOnlyPubkey: new Uint8Array(32),
+      timing: TIMING,
+    })
+    let whenDone: number | null | undefined
+    svc.onUpdate((snap) => {
+      if (!snap.running) whenDone = size()
+    })
+    svc.trigger('test')
+    await sleep(80)
+    expect(whenDone).toBeNull() // the pass didn't wait for it
+    expect(size()).toBeGreaterThan(100)
+  })
 
   test('a burst of triggers collapses into one pass', async () => {
     const d = deps(new Map([[ark.txid, ark.psbtB64]]))
